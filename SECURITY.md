@@ -17,7 +17,7 @@ Rowforge is currently in pre-release / specification and early implementation (`
 Instead, please report them privately using GitHub's **Private Vulnerability Reporting** feature on this repository:
 
 - Go to the repository's **Security** tab -> **Advisories** -> **Report a vulnerability**, or visit:
-  `https://github.com/ardenpratamamaskuri404/Rowforge-/security/advisories/new`
+  `https://github.com/ardenpratamamaskuri404/Rowforge/security/advisories/new`
 
 Please include:
 1. A clear description of the vulnerability and potential impact.
