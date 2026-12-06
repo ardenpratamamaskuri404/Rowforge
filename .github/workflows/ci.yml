@@ -37,7 +37,7 @@ jobs:
         run: |
           cargo install --locked cargo-deny cargo-audit
           cargo deny check
-          cargo audit
+          cargo audit --db ~/.cargo/audit-advisory-db
 
   python-pyo3-ci:
     name: Python PyO3 Build, Lint, Typecheck & Test
