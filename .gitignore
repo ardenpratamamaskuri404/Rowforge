@@ -1,0 +1,45 @@
+# Build & package artifacts
+/target/
+**/*.rs.bk
+*.whl
+*.pyd
+*.so
+*.dylib
+dist/
+build/
+*.egg-info/
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Local runtime data, outputs, and sensitive files (never commit!)
+data/
+output/
+hasil/
+*.xlsx
+*.xlsm
+*.xlsb
+*.xls
+*.csv
+*.tsv
+*.parquet
+*.rfr
+*.wbr
+policy.toml
+audit.log*
+*.age
+*.key
+.env
+.env.*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
