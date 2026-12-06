@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -82,7 +82,7 @@ impl AuditLog {
 
         let payload = AuditEntryPayload {
             seq: next_seq,
-            timestamp_utc: Utc::now().to_rfc3339(),
+            timestamp_utc: Timestamp::now().to_string(),
             role: event.role.to_owned(),
             command_redacted: redact_command_literals(event.raw_command, event.mask_columns),
             input_files: event.input_files,
