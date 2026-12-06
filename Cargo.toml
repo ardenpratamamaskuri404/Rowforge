@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rf-core",
+    "crates/rf-io",
+    "crates/rf-security",
+    "crates/rf-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+repository = "https://github.com/ardenpratamamaskuri404/Rowforge"
+authors = ["Arden Pratama Maskuri"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "serde", "std"] }
+hex = "0.4.3"
+pyo3 = { version = "0.23.4" }
+serde = { version = "1.0.217", features = ["derive"] }
+serde_json = "1.0.138"
+sha2 = "0.10.8"
+tempfile = "3.15.0"
+thiserror = "2.0.11"
+toml = "0.8.19"
