@@ -1,0 +1,22 @@
+[package]
+name = "rf-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "PyO3 bindings exposing Rowforge Rust core as Python module rowforge_core"
+
+[lints]
+workspace = true
+
+[lib]
+name = "rowforge_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { workspace = true }
+rf-core = { path = "../rf-core", version = "0.1.0" }
+rf-security = { path = "../rf-security", version = "0.1.0" }
+serde_json = { workspace = true }

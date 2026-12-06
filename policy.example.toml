@@ -1,0 +1,65 @@
+# Rowforge Default Security Policy Example
+# Copy to `policy.toml` outside `input_dirs` and `output_dir` and customize per environment.
+
+[workspace]
+input_dirs = ["./data"]
+output_dir = "./output"
+recipe_dir = "./recipes"
+
+[limits]
+max_input_mb = 500
+max_rows = 5_000_000
+max_output_rows = 1_000_000
+max_columns = 2_000
+max_cell_chars = 32_768
+max_decompress_ratio = 50
+max_total_uncompressed_mb = 2_048
+max_zip_entries = 1_000
+timeout_seconds = 600
+
+[files]
+allowed_read = ["xlsx", "csv", "tsv", "parquet"]
+allowed_write = ["xlsx", "csv", "parquet"]
+block_macros = true
+allow_symlinks = false
+block_unc_paths = true
+
+[roles]
+active_role = "operator" # "viewer" | "operator" | "admin"
+require_policy_signature = false
+
+[roles.viewer]
+can_preview = true
+can_export = false
+max_export_rows = 0
+can_unmask = false
+can_modify_policy = false
+
+[roles.operator]
+can_preview = true
+can_export = true
+max_export_rows = 100_000
+can_unmask = false
+can_modify_policy = false
+
+[roles.admin]
+can_preview = true
+can_export = true
+max_export_rows = 1_000_000
+can_unmask = true
+can_modify_policy = true
+
+[export]
+allow_full_export = false
+require_confirmation_over_rows = 100_000
+mask_columns = ["national_id", "nik", "phone", "no_hp", "email"]
+watermark = true
+
+[encryption]
+enabled = false
+method = "age" # "age" | "passphrase"
+recipient_key_file = ""
+
+[recipes]
+require_signature = true
+signing_algorithm = "ed25519" # "ed25519" | "hmac-sha256"

@@ -1,0 +1,58 @@
+# cargo-deny configuration for Rowforge
+# Enforces permissive licensing and strictly bans networking / unsafe supply-chain crates.
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # Zero-network invariant: HTTP, TLS, sockets, async network runtimes, SSH, mail
+    { name = "reqwest" },
+    { name = "hyper" },
+    { name = "hyper-util" },
+    { name = "ureq" },
+    { name = "isahc" },
+    { name = "surf" },
+    { name = "awc" },
+    { name = "curl" },
+    { name = "curl-sys" },
+    { name = "tokio" },
+    { name = "mio" },
+    { name = "socket2" },
+    { name = "rustls" },
+    { name = "native-tls" },
+    { name = "openssl" },
+    { name = "openssl-sys" },
+    { name = "hickory-resolver" },
+    { name = "trust-dns-resolver" },
+    { name = "lettre" },
+    { name = "ssh2" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

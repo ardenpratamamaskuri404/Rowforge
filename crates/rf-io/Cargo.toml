@@ -1,0 +1,16 @@
+[package]
+name = "rf-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Hardened CSV/TSV/XLSX/Parquet readers and formula-safe atomic writers for Rowforge"
+
+[lints]
+workspace = true
+
+[dependencies]
+rf-security = { path = "../rf-security", version = "0.1.0" }
+thiserror = { workspace = true }

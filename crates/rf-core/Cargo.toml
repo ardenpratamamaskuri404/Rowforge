@@ -1,0 +1,19 @@
+[package]
+name = "rf-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Deterministic command engine, AST planner, and data execution core for Rowforge"
+
+[lints]
+workspace = true
+
+[dependencies]
+rf-io = { path = "../rf-io", version = "0.1.0" }
+rf-security = { path = "../rf-security", version = "0.1.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
