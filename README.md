@@ -1,6 +1,12 @@
-# Rowforge
+<p align="center">
+  <img src="assets/rowforge-banner.jpg" alt="Rowforge — Local-first data processing from plain commands" width="100%" />
+</p>
 
-**Local-first data processing from plain commands. Filter, split, clean, and merge huge Excel/CSV files, safely and offline.**
+# <img src="assets/rowforge-logo.jpg" alt="Rowforge Logo" width="34" align="absmiddle" /> Rowforge
+
+**Describe the job. Get clean data. Entirely offline.**
+
+Local-first data processing from plain commands. Filter, split, clean, and merge huge Excel/CSV files, safely and offline.
 
 Rowforge is a deterministic, **non-AI** data workbench built with a **Rust** core (`polars`, `calamine`, `rust_xlsxwriter`) and a thin **Python** interface (`PyO3`, `Typer`, `PySide6`). Users type structured plain commands (available in both **English** and **Indonesian**), Rowforge parses them into a whitelisted AST, explains what it understood (`"I understand: ..."`), shows a masked 20-row preview, and writes **one clean output file** locally—with zero network access and tamper-evident audit logging.
 
