@@ -130,9 +130,11 @@ Plain-language controls backed by `policy.toml` (editable by `admin` role only):
 | Sensitive column | `🔒` badge + masked values in preview |
 | Large export | Confirmation dialog showing row count & sensitive column warning |
 | Insufficient role | Disabled export action + clear tooltip (`"Full export requires admin role"`) |
-| Path outside workspace | Blocked with message: `"Files must reside inside the configured workspace folder."` |
+| Path outside workspace | Friendly action prompt: `"This file is outside your workspace. Authorize its folder or copy a working copy into workspace/input?"` (or blocked cleanly for `viewer`) |
 | Macro file (`.xlsm`) | Blocked with message: `"Macro-enabled files are blocked for security. Re-save as .xlsx."` |
 | Tampered audit log | High-visibility red integrity banner in History view |
+
+**Zero-friction rule**: First launch automatically provisions `RowforgeWorkspace/{input,output,recipes}` with safe defaults so users never need to edit `policy.toml` manually, and confirmation popups appear only on high-risk thresholds (`> 100,000` rows, unmasking, or overwrite).
 
 ## 9. Design Tokens (`tokens.json`)
 

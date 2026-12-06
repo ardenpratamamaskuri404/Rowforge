@@ -86,5 +86,5 @@ Start with [docs/README.md](docs/README.md) for the full documentation map and b
 ## Security & Contributing
 
 - **Vulnerability reports**: Please read [SECURITY.md](SECURITY.md) and use GitHub Private Vulnerability Reporting—never open public issues for security bugs.
-- **Branch workflow**: `main` is protected; all changes must go through feature branches and Pull Requests with security checks passing.
-- **License**: [Apache License 2.0](LICENSE)
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). `main` is protected; all changes must go through feature branches and Pull Requests with security checks passing.
+- **License**: [Apache License 2.0](LICENSE) · [NOTICE](NOTICE)

@@ -24,9 +24,9 @@
 ## "One Clean Output File" Rules & Explicit Exceptions
 
 - **Default**: Produce **one formatted output file** inside `output_dir`.
-- **Exception 1 — `split` mode**: Can produce either **one `.xlsx` workbook with multiple named sheets** (default) or a dedicated subfolder inside `output_dir` containing one file per group (when explicitly requested by the user).
+- **Exception 1 — `split` mode**: Can produce either **one `.xlsx` workbook with multiple named sheets** (default) or a dedicated subfolder inside `output_dir` containing one file per group (when explicitly requested by the user; subfolder name must be a sanitized single relative segment with no `..`, drive letters, or symlinks).
 - **Exception 2 — Excel row limit (1,048,576 rows)**: If an `.xlsx` output exceeds Excel's per-sheet limit, Rowforge either automatically continues into `Data_2`, `Data_3`, ... sheets (with user notice) or recommends `.csv` / `.parquet`.
-- **Exception 3 — Malformed rows (`issues-report.csv`)**: Mixed-type columns are flagged rather than silently coerced to nulls. Malformed rows are written to a sibling `<output_name>-issues.csv` inside `output_dir` (also formula-sanitized and subject to masking) so no data is silently lost.
+- **Exception 3 — Malformed rows (`issues-report.csv`)**: Mixed-type columns are flagged rather than silently coerced to nulls. Malformed rows are written to a sibling `<output_name>-issues.csv` inside `output_dir`—**always formula-sanitized and masked per `mask_columns`** before writing so no raw PII leaks.
 - **Clean Formatting (`.xlsx`)**: Bold frozen header row, auto-fitted column widths, consistent date/number formats, active header AutoFilter, and a `"Process Notes"` summary sheet (command, input/output row counts, duration).
 - **Formula Sanitization**: Every string cell starting with `=`, `+`, `-`, `@`, `\t`, or `\r` is prefixed with `'` when written.
 
