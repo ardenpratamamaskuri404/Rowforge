@@ -1,0 +1,49 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rowforge"
+version = "0.1.0"
+description = "Local-first data processing from plain commands. Filter, split, clean, and merge huge Excel/CSV files, safely and offline."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Arden Pratama Maskuri" }]
+dependencies = [
+    "typer>=0.15.1,<1.0",
+    "rich>=13.9.4,<16.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "maturin>=1.7,<2.0",
+    "mypy>=1.14,<3.0",
+    "pip-audit>=2.7,<3.0",
+    "pytest>=8.3,<10.0",
+    "ruff>=0.9,<1.0",
+]
+
+[project.scripts]
+rowforge = "rowforge.cli:app"
+
+[tool.maturin]
+manifest-path = "crates/rf-py/Cargo.toml"
+module-name = "rowforge_core"
+python-source = "python"
+features = ["pyo3/extension-module"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
