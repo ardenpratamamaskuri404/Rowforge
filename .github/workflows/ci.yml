@@ -1,0 +1,76 @@
+name: CI — Rust, Python & Security Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-quality-and-audit:
+    name: Rust Fmt, Clippy, Test & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Ensure stable Rust toolchain with rustfmt and clippy
+        run: |
+          rustup toolchain install stable --component rustfmt clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Install and run cargo-deny and cargo-audit
+        run: |
+          cargo install --locked cargo-deny cargo-audit
+          cargo deny check
+          cargo audit
+
+  python-pyo3-ci:
+    name: Python PyO3 Build, Lint, Typecheck & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Ensure stable Rust toolchain
+        run: |
+          rustup toolchain install stable
+          rustup default stable
+
+      - name: Create venv and install dev dependencies + maturin build
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install ".[dev]"
+          .venv/bin/maturin develop --manifest-path crates/rf-py/Cargo.toml
+
+      - name: Lint Python (ruff)
+        run: .venv/bin/ruff check python/ tests/
+
+      - name: Typecheck Python (mypy)
+        run: .venv/bin/mypy python/
+
+      - name: Run Python integration tests (pytest)
+        run: .venv/bin/pytest -v
+
+      - name: Audit Python dependencies (pip-audit)
+        run: .venv/bin/pip-audit --local
