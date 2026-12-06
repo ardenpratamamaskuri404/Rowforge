@@ -1,4 +1,4 @@
-# 10. Tech Stack, Frameworks, and Dependencies
+# Tech Stack, Frameworks, and Dependencies
 
 Rowforge is a **local-first desktop & CLI application** (no web server or cloud backend framework is required). All dependencies are selected for memory safety, streaming throughput, offline guarantees, and permissive licensing (`Apache-2.0` / `MIT`).
 

@@ -1,4 +1,4 @@
-# 05. Data Pipeline and Output
+# Data Pipeline and Output
 
 ## Large Dataset Ingestion
 

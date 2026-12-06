@@ -1,4 +1,4 @@
-# 01. Vision and Scope
+# Vision and Scope
 
 ## Problem
 
@@ -6,7 +6,9 @@ People working with large Excel and CSV files (hundreds of thousands of rows, do
 
 ## Vision
 
-> Type what you want in plain structured commands, and get clean processed data in one output file—on your own machine, offline and secure.
+> Describe the job. Get clean data. Entirely offline.
+
+Type what you want in plain structured commands, and get clean processed data in one output file—on your own machine, offline and secure.
 
 ## Target Users
 
@@ -21,7 +23,7 @@ People working with large Excel and CSV files (hundreds of thousands of rows, do
 - `remove duplicates by national_id, sort name asc, keep columns name, national_id, city save to clean.xlsx`
 - `merge folder branches/ into one, then summarize total sales by month save to summary.xlsx`
 
-*(Both English and Indonesian command packs are supported; see `commands-en.md` and `commands-id.md`.)*
+*(Both English and Indonesian command packs are supported; see [commands-en.md](../commands/commands-en.md) and [commands-id.md](../commands/commands-id.md).)*
 
 ## Core Principles
 

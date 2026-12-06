@@ -1,4 +1,4 @@
-# 07. Testing and Release
+# Testing and Release Gates
 
 ## Testing Layers
 

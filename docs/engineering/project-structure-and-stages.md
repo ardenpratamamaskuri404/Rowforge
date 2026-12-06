@@ -1,4 +1,4 @@
-# 06. Project Structure and Roadmap
+# Project Structure and Build Stages (v1.0.0)
 
 ## Repository Layout
 
@@ -24,7 +24,7 @@ Rowforge/
 │   ├── integration/
 │   ├── security/
 │   └── fuzz/
-├── docs/                          # Documentation (00–10 + EN/ID commands & prompts)
+├── docs/                          # Structured docs (product/, architecture/, security/, commands/, design/, engineering/)
 ├── SECURITY.md
 ├── LICENSE                        # Apache-2.0
 ├── README.md
@@ -35,7 +35,9 @@ Rowforge/
     └── workflows/
 ```
 
-## Roadmap
+## Build Stages (v1.0.0 Stable)
+
+*(For the long-term v1.0 -> v2.0 -> v3.0 product evolution, see [roadmap-v1-to-v3.md](../product/roadmap-v1-to-v3.md).)*
 
 | Stage | Scope | Estimate |
 |-------|-------|----------|

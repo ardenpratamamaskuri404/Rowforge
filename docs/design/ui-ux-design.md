@@ -1,4 +1,4 @@
-# 09. Desktop UI/UX Design
+# Desktop UI/UX Design
 
 This document specifies the **PySide6** desktop interface for Rowforge—designed to feel effortless for non-technical users while keeping security boundaries explicit and visible.
 
@@ -205,4 +205,4 @@ Every interactive component defines states: `normal`, `hover`, `focus`, `active`
 | Failures due to column typos (after fuzzy suggestions) | < 10% |
 | User satisfaction score (1–5) | >= 4.0 |
 
-**Usability Test Protocol**: Recruit 5 non-technical users (admin/SMB) + 2 analysts -> assign 3 tasks (split by year, filter inactive rows, merge folder) -> observe without coaching -> expand `commands-en.md` / `commands-id.md` synonym dictionaries from real user phrasing -> re-test.
+**Usability Test Protocol**: Recruit 5 non-technical users (admin/SMB) + 2 analysts -> assign 3 tasks (split by year, filter inactive rows, merge folder) -> observe without coaching -> expand `docs/commands/commands-en.md` / `commands-id.md` synonym dictionaries from real user phrasing -> re-test.

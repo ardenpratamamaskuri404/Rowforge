@@ -1,4 +1,4 @@
-# 04. Security Architecture
+# Security Architecture
 
 ## Honest Threat Statement
 

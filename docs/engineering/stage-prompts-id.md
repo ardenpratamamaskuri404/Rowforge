@@ -1,6 +1,6 @@
-# 08. Prompt per Tahap (Bahasa Indonesia)
+# Prompt per Tahap (Bahasa Indonesia)
 
-Cara pakai: mulai sesi atau *feature branch* baru untuk setiap tahap. Lampirkan/rujuk dokumen `docs/01` sampai `07`, `09`, `10`, serta `commands-en.md` / `commands-id.md`, lalu gunakan prompt tahap terkait. Jangan melompat tahap.
+Cara pakai: mulai sesi atau *feature branch* baru untuk setiap tahap. Lampirkan/rujuk dokumen di `docs/product/`, `docs/architecture/`, `docs/security/`, `docs/design/`, `docs/engineering/`, serta `docs/commands/commands-en.md` / `commands-id.md`, lalu gunakan prompt tahap terkait. Jangan melompat tahap.
 
 ---
 
@@ -55,7 +55,7 @@ tes keamanan: zip bomb, path traversal, penolakan makro, dan formula injection.
 
 ```text
 Buat lexer dan parser deterministik (chumsky atau pest) yang mendukung kamus bahasa
-Inggris (`commands-en.md`) dan bahasa Indonesia (`commands-id.md`) untuk intent v1:
+Inggris (`docs/commands/commands-en.md`) dan bahasa Indonesia (`docs/commands/commands-id.md`) untuk intent v1:
 source/dari, filter, columns (ambil/buang/ganti nama), sort/urutkan, dan save/simpan ke.
 Tambahkan normalisasi sinonim, pencocokan kolom 3 tingkat (persis, normalisasi, fuzzy
 via strsim dengan konfirmasi saat ambigu), validator whitelist, keluaran "Saya paham: ..." /
@@ -97,7 +97,7 @@ sama menghasilkan keluaran identik (deterministik).
 ## Tahap 6: GUI Desktop (PySide6)
 
 ```text
-Bangun GUI PySide6 sesuai `docs/09-ui-ux-design.md`: layout Workspace (panel kiri data/kualitas,
+Bangun GUI PySide6 sesuai `docs/design/ui-ux-design.md`: layout Workspace (panel kiri data/kualitas,
 CommandBox dengan autocomplete & pewarnaan sintaks, UnderstandCard, PreviewTable virtual
 dengan masking, bilah aksi), beranda kosong, panel progres yang bisa dibatalkan, ringkasan
 hasil, halaman resep, riwayat audit, dan pengaturan keamanan admin. Buat tema terang/gelap QSS
