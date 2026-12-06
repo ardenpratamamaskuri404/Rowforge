@@ -30,7 +30,7 @@ jiff = "1.1"
 pyo3 = { version = "0.30" }
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.138"
-sha2 = "0.10.8"
+sha2 = "0.11.3"
 tempfile = "3.15.0"
 thiserror = "2.0.11"
 toml = "0.8.19"
