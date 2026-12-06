@@ -15,11 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify required governance and security files
         run: |
-          for f in LICENSE README.md SECURITY.md .gitignore .github/dependabot.yml .github/pull_request_template.md; do
+          for f in LICENSE NOTICE README.md SECURITY.md CODE_OF_CONDUCT.md CONTRIBUTING.md .gitignore .github/dependabot.yml .github/pull_request_template.md; do
             if [ ! -f "$f" ]; then
               echo "Missing required file: $f"
               exit 1
@@ -27,29 +27,57 @@ jobs:
           done
           echo "All required security & governance files are present."
 
-      - name: Check for accidental sensitive data files or private keys
+      - name: Check for accidental sensitive data, private keys, or executable binaries
         run: |
           forbidden=$(find . -not -path './.git/*' \( \
             -name '*.xlsx' -o -name '*.xlsm' -o -name '*.xlsb' -o -name '*.xls' \
-            -o -name '*.parquet' -o -name '*.key' -o -name '*.pem' -o -name '.env' \
+            -o -name '*.parquet' -o -name '*.key' -o -name '*.pem' -o -name '*.p12' \
+            -o -name '*.pfx' -o -name '.env' -o -name '.env.*' \
+            -o -name '*.exe' -o -name '*.dll' -o -name '*.so' -o -name '*.dylib' \
+            -o -name '*.msi' -o -name '*.bat' -o -name '*.cmd' -o -name '*.vbs' \
+            -o -name '*.hta' -o -name '*.scr' -o -name '*.zip' -o -name '*.7z' \
           \))
           if [ -n "$forbidden" ]; then
-            echo "Forbidden binary/sensitive files detected:"
+            echo "Forbidden binary, archive, executable, or sensitive files detected:"
             echo "$forbidden"
             exit 1
           fi
 
-      - name: Verify zero-network & zero-unsafe invariants (when Rust/Python sources exist)
+      - name: Check for Unicode BiDi (Trojan Source) control characters
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys
+          bidi = {0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+          bad = []
+          for p in pathlib.Path(".").rglob("*"):
+              if ".git" in p.parts or not p.is_file():
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              if any(ord(ch) in bidi for ch in text):
+                  bad.append(str(p))
+          if bad:
+              print("BiDi control characters detected in:", bad)
+              sys.exit(1)
+          EOF
+
+      - name: Verify zero-network, zero-shell & zero-unsafe invariants (when Rust/Python sources exist)
         run: |
           if [ -f "Cargo.toml" ]; then
-            if grep -rnE 'reqwest|hyper|ureq|tokio::net|std::net|isahc|surf|curl' Cargo.toml crates/ 2>/dev/null; then
-              echo "Forbidden networking dependency or API usage detected!"
+            if grep -rnE 'reqwest|hyper|ureq|tokio::net|std::net|std::os::unix::net|socket2|mio::net|isahc|surf|awc|hickory|trust-dns|lettre|ssh2|curl|std::process::Command' Cargo.toml Cargo.lock crates/ 2>/dev/null; then
+              echo "Forbidden networking or process-execution dependency/API usage detected in Rust!"
+              exit 1
+            fi
+            if grep -rnE '\bunsafe\s*\{|\bunsafe\s+fn\b' crates/ 2>/dev/null; then
+              echo "Forbidden unsafe Rust block detected!"
               exit 1
             fi
           fi
           if [ -d "python" ]; then
-            if grep -rnE '\b(eval|exec)\s*\(|subprocess\.|os\.system\s*\(' python/ 2>/dev/null; then
-              echo "Forbidden dynamic execution or shell invocation detected in Python layer!"
+            if grep -rnE '\b(eval|exec)\s*\(|subprocess\.|os\.(system|popen|spawn)|pickle\.|marshal\.|shelve\.|ctypes\.|urllib\.|requests\.|httpx\.|aiohttp\.|socket\.|http\.client|ftplib\.|smtplib\.|webbrowser\.' python/ 2>/dev/null; then
+              echo "Forbidden dynamic execution, deserialization, shell, or network API detected in Python layer!"
               exit 1
             fi
           fi
@@ -60,8 +88,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Dependency Review
-        uses: actions/dependency-review-action@v5
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate

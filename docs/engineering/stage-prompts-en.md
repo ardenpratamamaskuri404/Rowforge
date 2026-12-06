@@ -1,6 +1,6 @@
-# 08. Stage-by-Stage Implementation Prompts (English)
+# Stage-by-Stage Implementation Prompts (English)
 
-How to use: start a fresh session or feature branch per stage. Reference `docs/01` through `docs/07`, `09`, `10`, and `commands-en.md` / `commands-id.md`, then use the corresponding stage prompt below. Do not skip stages.
+How to use: start a fresh session or feature branch per stage. Reference `docs/product/`, `docs/architecture/`, `docs/security/`, `docs/design/`, `docs/engineering/`, and `docs/commands/commands-en.md` / `commands-id.md`, then use the corresponding stage prompt below. Do not skip stages.
 
 ---
 
@@ -55,7 +55,7 @@ Include security tests for ZIP bombs, path traversal, macro rejection, and formu
 
 ```text
 Build the lexer and deterministic parser (chumsky or pest) supporting both English
-(`commands-en.md`) and Indonesian (`commands-id.md`) dictionaries for v1 intents:
+(`docs/commands/commands-en.md`) and Indonesian (`docs/commands/commands-id.md`) dictionaries for v1 intents:
 source, filter, columns (keep/drop/rename), sort, and save. Add synonym normalization,
 3-tier column matching (exact, normalized, fuzzy via strsim with explicit ambiguity
 prompts), whitelist validator, "I understand: ..." explanation output, and 20-row
@@ -96,7 +96,7 @@ with `--lang en|id`. Verify identical outputs across repeated CLI and recipe run
 ## Stage 6: Desktop GUI (PySide6)
 
 ```text
-Build the PySide6 desktop GUI per `docs/09-ui-ux-design.md`: Workspace layout (left data/quality
+Build the PySide6 desktop GUI per `docs/design/ui-ux-design.md`: Workspace layout (left data/quality
 panel, CommandBox with autocomplete & syntax highlighting, UnderstandCard, virtualized
 masked PreviewTable, action bar), empty home screen, cancellable progress panel, results
 summary, recipes view, audit history view, and admin security settings. Generate light/dark

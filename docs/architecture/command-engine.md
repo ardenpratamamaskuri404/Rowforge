@@ -1,10 +1,10 @@
-# 03. Command Engine (Structured Plain Commands, Not AI)
+# Command Engine (Structured Plain Commands, Not AI)
 
 Rowforge translates structured user sentences into **deterministic whitelisted operations** using a formal grammar and language-specific keyword dictionaries—never probabilistic model guessing.
 
 ## Processing Pipeline
 
-1. **Language Pack Selection**: Select the active command dictionary (`en` or `id`, configurable in CLI/GUI or auto-detected via explicit `--lang` flag; see `commands-en.md` and `commands-id.md`).
+1. **Language Pack Selection**: Select the active command dictionary (`en` or `id`, configurable in CLI/GUI or auto-detected via explicit `--lang` flag; see [commands-en.md](../commands/commands-en.md) and [commands-id.md](../commands/commands-id.md)).
 2. **Normalization**: Lowercase keywords (preserving quoted string literals), collapse whitespace, and apply exact synonym mappings (e.g., `"drop"` -> `remove`, `"buang"` -> `hapus`).
 3. **Tokenization**: Identify keywords, column identifiers, quoted string values, numbers, lists, and dates.
 4. **Parsing**: Deterministic grammar parser (`chumsky` or `pest`) builds a typed Abstract Syntax Tree (AST).
@@ -19,20 +19,20 @@ Rowforge translates structured user sentences into **deterministic whitelisted o
 
 ## Core Intents (Overview)
 
-Rowforge supports 11 core intents across both English (`commands-en.md`) and Indonesian (`commands-id.md`):
+Rowforge supports 10 core intents across both English ([commands-en.md](../commands/commands-en.md)) and Indonesian ([commands-id.md](../commands/commands-id.md)):
 
 | Intent | Purpose | Full Spec |
 |--------|---------|-----------|
-| `source` | Open input file or folder | `commands-en.md` / `commands-id.md` |
-| `filter` | Filter rows by conditions and date/year ranges | `commands-en.md` / `commands-id.md` |
-| `split` | Split dataset by year range, column value, or N rows | `commands-en.md` / `commands-id.md` |
-| `deduplicate` | Remove or flag duplicates on key column(s) | `commands-en.md` / `commands-id.md` |
-| `sort` | Multi-column ascending/descending sort | `commands-en.md` / `commands-id.md` |
-| `columns` | Keep, drop, rename, or reorder columns | `commands-en.md` / `commands-id.md` |
-| `clean` | Trim spaces, normalize case, dates, numbers, nulls | `commands-en.md` / `commands-id.md` |
-| `merge` | Concatenate all files in a folder **or** join two tables on key(s) | `commands-en.md` / `commands-id.md` |
-| `summarize` | Group & aggregate (`sum`, `avg`, `count`, `min`, `max`) by column/period | `commands-en.md` / `commands-id.md` |
-| `save` | Write single clean output file (`.xlsx`, `.csv`, `.parquet`) | `commands-en.md` / `commands-id.md` |
+| `source` | Open input file or folder | `docs/commands/commands-en.md` / `commands-id.md` |
+| `filter` | Filter rows by conditions and date/year ranges | `docs/commands/commands-en.md` / `commands-id.md` |
+| `split` | Split dataset by year range, column value, or N rows | `docs/commands/commands-en.md` / `commands-id.md` |
+| `deduplicate` | Remove or flag duplicates on key column(s) | `docs/commands/commands-en.md` / `commands-id.md` |
+| `sort` | Multi-column ascending/descending sort | `docs/commands/commands-en.md` / `commands-id.md` |
+| `columns` | Keep, drop, rename, or reorder columns | `docs/commands/commands-en.md` / `commands-id.md` |
+| `clean` | Trim spaces, normalize case, dates, numbers, nulls | `docs/commands/commands-en.md` / `commands-id.md` |
+| `merge` | Concatenate all files in a folder **or** join two tables on key(s) | `docs/commands/commands-en.md` / `commands-id.md` |
+| `summarize` | Group & aggregate (`sum`, `avg`, `count`, `min`, `max`) by column/period | `docs/commands/commands-en.md` / `commands-id.md` |
+| `save` | Write single clean output file (`.xlsx`, `.csv`, `.parquet`) | `docs/commands/commands-en.md` / `commands-id.md` |
 
 ## Condition Operators
 

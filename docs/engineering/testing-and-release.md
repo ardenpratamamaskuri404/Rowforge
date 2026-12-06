@@ -1,4 +1,4 @@
-# 07. Testing and Release
+# Testing and Release Gates
 
 ## Testing Layers
 
@@ -14,13 +14,13 @@
 
 ## Mandatory Security Tests (Automated in CI)
 
-1. Commands containing `../` or absolute paths outside `input_dirs`/`output_dir` are rejected.
-2. XLSX/ZIP inputs exceeding `max_decompress_ratio` are rejected before full inflation.
-3. Input cell `=HYPERLINK(...)` or `+cmd|...` is neutralized with `'` in written outputs.
+1. Commands containing `../`, symlinks, NTFS junctions, Windows UNC paths (`\\server\share`), or absolute paths outside `input_dirs`/`output_dir` are rejected.
+2. XLSX/ZIP inputs exceeding `max_decompress_ratio`, `max_total_uncompressed_mb`, or `max_zip_entries` are rejected before full inflation.
+3. Input cell `=HYPERLINK(...)` or `+cmd|...` is neutralized with `'` in written outputs (including `<output>-issues.csv`).
 4. Macro-enabled files (`.xlsm`, `.xlsb`, `.xls`) are rejected by default.
-5. Full exports without `admin` permission or above `max_export_rows` are blocked.
+5. Full exports without `admin` permission or above `max_export_rows` are blocked, and `mask_columns` literals are redacted from `audit.log` and error strings.
 6. Modifying, deleting, or inserting a single line in the audit log is detected by `audit verify`.
-7. Dependency tree (`Cargo.lock` & source) contains zero networking crates or `eval`/`subprocess` calls.
+7. Dependency tree (`Cargo.lock`, Rust crates, Python modules) contains zero networking crates, `std::process::Command`, `unsafe` blocks, `eval`/`subprocess`, or `pickle`.
 
 ## CI Quality Gates
 
@@ -37,10 +37,11 @@ Every Pull Request targeting `main` must pass:
 ## Release Process
 
 1. Tag release using Semantic Versioning (`vX.Y.Z`) and generate changelog.
-2. Automated cross-platform builds:
-   - Windows (`.exe` / installer)
-   - macOS (`.app` / `.dmg`)
+2. Automated cross-platform builds (pinned GitHub Actions SHAs):
+   - Windows (`.exe` / installer, Authenticode code-signed)
+   - macOS (`.app` / `.dmg`, Apple-signed & notarized)
    - Linux (`AppImage` / Python wheel)
-3. Publish SHA-256 checksums and release signatures.
-4. Attach CycloneDX/SPDX Software Bill of Materials (SBOM).
-5. Include a 1-page quickstart guide for non-technical users.
+3. Automated CI malware scan (ClamAV) on all release artifacts before publishing.
+4. Publish SHA-256 checksums, release signatures, and SLSA Build Provenance (`actions/attest-build-provenance`).
+5. Attach CycloneDX/SPDX Software Bill of Materials (SBOM).
+6. Include a 1-page quickstart guide for non-technical users.

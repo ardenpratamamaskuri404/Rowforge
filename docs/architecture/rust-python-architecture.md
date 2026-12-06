@@ -1,4 +1,4 @@
-# 02. Rust + Python Architecture
+# Rust + Python Architecture
 
 ## Layer Separation
 
@@ -69,4 +69,4 @@ crates/
   - **Blocked by default**: `.xlsm`, `.xlsb`, and legacy `.xls` (macro/binary exploit risk) unless explicitly allowed by an admin policy override.
 - **Write**: `.xlsx`, `.csv`, `.parquet` (plus optional `.age` encrypted wrapper).
 
-See [10-tech-stack-and-dependencies.md](10-tech-stack-and-dependencies.md) for the complete list of frameworks, crates, and Python packages.
+See [tech-stack-and-dependencies.md](tech-stack-and-dependencies.md) for the complete list of frameworks, crates, and Python packages.

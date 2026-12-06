@@ -67,29 +67,24 @@ User Command (EN / ID)
 
 ## Documentation Index
 
-Start with [docs/00-README-order.md](docs/00-README-order.md) for the full reading and build order:
+Start with [docs/README.md](docs/README.md) for the full documentation map and build order:
 
-| Doc | Topic |
-|-----|-------|
-| [00-README-order.md](docs/00-README-order.md) | Document reading & execution order |
-| [01-vision-and-scope.md](docs/01-vision-and-scope.md) | Problem, vision, principles, explicit non-goals |
-| [02-architecture-rust-python.md](docs/02-architecture-rust-python.md) | Rust + Python boundary, crates, data flow |
-| [03-command-engine.md](docs/03-command-engine.md) | Deterministic parser, column matching, AST, signed `.rfr` recipes |
-| [04-security.md](docs/04-security.md) | Threat model, `policy.toml` schema, anti-exfiltration, audit chain |
-| [05-data-pipeline-and-output.md](docs/05-data-pipeline-and-output.md) | Streaming reads, core operations, one-file output rules, benchmarks |
-| [06-project-structure-and-roadmap.md](docs/06-project-structure-and-roadmap.md) | Repository layout, Stages 0–7 roadmap, DoD |
-| [07-testing-and-release.md](docs/07-testing-and-release.md) | Unit, property, fuzz, security CI gates, release checklist |
-| [09-ui-ux-design.md](docs/09-ui-ux-design.md) | PySide6 desktop UX, wireframe, tokens, accessibility |
-| [10-tech-stack-and-dependencies.md](docs/10-tech-stack-and-dependencies.md) | Frameworks, Rust crates, Python libraries, and tooling |
+| Folder | Key Documents |
+|--------|---------------|
+| **Product** | [Vision & Scope](docs/product/vision-and-scope.md) · [PRD (v1.0)](docs/product/prd.md) · [Roadmap (v1 → v3)](docs/product/roadmap-v1-to-v3.md) |
+| **Architecture** | [Rust + Python Architecture](docs/architecture/rust-python-architecture.md) · [Command Engine](docs/architecture/command-engine.md) · [Data Pipeline & Output](docs/architecture/data-pipeline-and-output.md) · [Tech Stack & Dependencies](docs/architecture/tech-stack-and-dependencies.md) |
+| **Security** | [Security Architecture & `policy.toml`](docs/security/security-architecture.md) · [SECURITY.md](SECURITY.md) |
+| **Design** | [Desktop UI/UX Design (PySide6)](docs/design/ui-ux-design.md) |
+| **Engineering** | [Project Structure & Stages 0–7](docs/engineering/project-structure-and-stages.md) · [Testing & Release Gates](docs/engineering/testing-and-release.md) |
 
 ### Language-Specific Command & Prompt Files
-- **Commands**: [docs/commands-en.md](docs/commands-en.md) (English) | [docs/commands-id.md](docs/commands-id.md) (Indonesian)
-- **Stage Prompts**: [docs/08-stage-prompts-en.md](docs/08-stage-prompts-en.md) (English) | [docs/08-stage-prompts-id.md](docs/08-stage-prompts-id.md) (Indonesian)
+- **Commands**: [English (`commands-en.md`)](docs/commands/commands-en.md) | [Indonesian (`commands-id.md`)](docs/commands/commands-id.md)
+- **Stage Prompts**: [English (`stage-prompts-en.md`)](docs/engineering/stage-prompts-en.md) | [Indonesian (`stage-prompts-id.md`)](docs/engineering/stage-prompts-id.md)
 
 ---
 
 ## Security & Contributing
 
 - **Vulnerability reports**: Please read [SECURITY.md](SECURITY.md) and use GitHub Private Vulnerability Reporting—never open public issues for security bugs.
-- **Branch workflow**: `main` is protected; all changes must go through feature branches and Pull Requests with security checks passing.
-- **License**: [Apache License 2.0](LICENSE)
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). `main` is protected; all changes must go through feature branches and Pull Requests with security checks passing.
+- **License**: [Apache License 2.0](LICENSE) · [NOTICE](NOTICE)
