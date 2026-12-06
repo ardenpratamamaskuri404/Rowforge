@@ -26,7 +26,7 @@ Rowforge is a **local-first desktop & CLI application** (no web server or cloud 
 | `polars` | Lazy/streaming DataFrame execution (CSV, TSV, Parquet, in-memory Arrow from XLSX) |
 | `chumsky` *(or `pest`)* | Deterministic grammar parser for EN/ID command packs -> AST |
 | `strsim` | Fuzzy string similarity (Jaro-Winkler / Levenshtein) for column-name suggestions |
-| `chrono` | Regional date format parsing and normalization |
+| `jiff` | Regional date parsing, UTC timestamps, and normalization |
 | `serde` + `serde_json` | AST serialization and `.rfr` recipe encoding |
 | `thiserror` | Structured, human-friendly error types |
 
