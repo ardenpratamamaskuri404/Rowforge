@@ -1,0 +1,67 @@
+name: Security & Repository Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security-hygiene:
+    name: Security & Policy Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required governance and security files
+        run: |
+          for f in LICENSE README.md SECURITY.md .gitignore .github/dependabot.yml .github/pull_request_template.md; do
+            if [ ! -f "$f" ]; then
+              echo "Missing required file: $f"
+              exit 1
+            fi
+          done
+          echo "All required security & governance files are present."
+
+      - name: Check for accidental sensitive data files or private keys
+        run: |
+          forbidden=$(find . -not -path './.git/*' \( \
+            -name '*.xlsx' -o -name '*.xlsm' -o -name '*.xlsb' -o -name '*.xls' \
+            -o -name '*.parquet' -o -name '*.key' -o -name '*.pem' -o -name '.env' \
+          \))
+          if [ -n "$forbidden" ]; then
+            echo "Forbidden binary/sensitive files detected:"
+            echo "$forbidden"
+            exit 1
+          fi
+
+      - name: Verify zero-network & zero-unsafe invariants (when Rust/Python sources exist)
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            if grep -rnE 'reqwest|hyper|ureq|tokio::net|std::net|isahc|surf|curl' Cargo.toml crates/ 2>/dev/null; then
+              echo "Forbidden networking dependency or API usage detected!"
+              exit 1
+            fi
+          fi
+          if [ -d "python" ]; then
+            if grep -rnE '\b(eval|exec)\s*\(|subprocess\.|os\.system\s*\(' python/ 2>/dev/null; then
+              echo "Forbidden dynamic execution or shell invocation detected in Python layer!"
+              exit 1
+            fi
+          fi
+
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: moderate
