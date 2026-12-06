@@ -12,5 +12,5 @@ description = "Hardened CSV/TSV/XLSX/Parquet readers and formula-safe atomic wri
 workspace = true
 
 [dependencies]
-rf-security = { path = "../rf-security" }
+rf-security = { path = "../rf-security", version = "0.1.0" }
 thiserror = { workspace = true }
