@@ -8,4 +8,21 @@ updates:
     labels:
       - "dependencies"
       - "security"
-    # Stage 0 will enable "cargo" and "pip" ecosystems once Cargo.toml and pyproject.toml are added.
+
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
