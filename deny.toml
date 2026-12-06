@@ -27,6 +27,7 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 deny = [
     # Zero-network invariant: HTTP, TLS, sockets, async network runtimes, SSH, mail
     { name = "reqwest" },
