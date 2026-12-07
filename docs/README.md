@@ -9,6 +9,7 @@ Rowforge is a **local-first, offline, deterministic (non-AI)** data processing e
 ### 1. Product (`docs/product/`)
 | Document | Purpose |
 |----------|---------|
+| [quickstart.md](quickstart.md) | 1-page Quickstart Guide for non-technical desktop & CLI users |
 | [vision-and-scope.md](product/vision-and-scope.md) | Problem statement, core principles, target users, explicit non-goals |
 | [prd.md](product/prd.md) | Product Requirements Document for **v1.0.0 Stable** |
 | [roadmap-v1-to-v3.md](product/roadmap-v1-to-v3.md) | Long-term multi-version product roadmap (**v1.0**, **v2.0**, **v3.0**) |
