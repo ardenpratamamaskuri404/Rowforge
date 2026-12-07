@@ -54,6 +54,16 @@ pub struct AuditVerification {
     pub head_hash: String,
 }
 
+/// Snapshot returned to audit UI/CLI consumers: integrity verification + recent entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLogSnapshot {
+    pub valid: bool,
+    pub entry_count: usize,
+    pub head_hash: String,
+    pub error: Option<String>,
+    pub entries: Vec<AuditRecord>,
+}
+
 /// Tamper-evident append-only SHA-256 hash-chained audit log.
 #[derive(Debug, Clone)]
 pub struct AuditLog {
@@ -179,6 +189,51 @@ impl AuditLog {
             entry_count: count,
             head_hash: expected_prev,
         })
+    }
+
+    /// Reads up to `limit` most recent parsed entries while reporting cryptographic chain validity.
+    pub fn read_snapshot(&self, limit: usize) -> Result<AuditLogSnapshot, SecurityError> {
+        if !self.path.exists() {
+            return Ok(AuditLogSnapshot {
+                valid: true,
+                entry_count: 0,
+                head_hash: GENESIS_HASH.to_owned(),
+                error: None,
+                entries: Vec::new(),
+            });
+        }
+
+        let mut records = Vec::new();
+        let file = File::open(&self.path)?;
+        let reader = BufReader::new(file);
+        for line_res in reader.lines() {
+            let line = line_res?;
+            if let Ok(record) = serde_json::from_str::<AuditRecord>(&line) {
+                records.push(record);
+            }
+        }
+
+        if limit > 0 && records.len() > limit {
+            records = records.split_off(records.len() - limit);
+        }
+
+        match self.verify_chain() {
+            Ok(verif) => Ok(AuditLogSnapshot {
+                valid: verif.valid,
+                entry_count: verif.entry_count,
+                head_hash: verif.head_hash,
+                error: None,
+                entries: records,
+            }),
+            Err(SecurityError::AuditTampered { line, reason }) => Ok(AuditLogSnapshot {
+                valid: false,
+                entry_count: records.len(),
+                head_hash: GENESIS_HASH.to_owned(),
+                error: Some(format!("line {line}: {reason}")),
+                entries: records,
+            }),
+            Err(err) => Err(err),
+        }
     }
 }
 
