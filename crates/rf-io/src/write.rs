@@ -9,8 +9,9 @@ use jiff::{civil::Date, Span, Timestamp};
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use rf_security::{PathGuard, Policy};
-use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet};
+use rust_xlsxwriter::{DocProperties, ExcelDateTime, Format, Workbook, Worksheet};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::errors::IoError;
@@ -21,7 +22,7 @@ use crate::read::LoadedTable;
 const EXCEL_MAX_DATA_ROWS_PER_SHEET: usize = 1_048_575; // 1 header + 1,048,575 data = 1,048,576 Excel limit
 const UNIX_EPOCH_DATE: Date = Date::constant(1970, 1, 1);
 
-/// Execution metadata written to the `"Process Notes"` summary sheet in `.xlsx` outputs.
+/// Execution metadata written to `"Process Notes"` and hidden `"_rf_watermark"` sheets in `.xlsx` outputs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessNotes {
     pub command: String,
@@ -30,6 +31,14 @@ pub struct ProcessNotes {
     pub rows_out: u64,
     pub duration_ms: u64,
     pub timestamp_utc: String,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub command_hash: String,
+    #[serde(default)]
+    pub watermark_enabled: bool,
 }
 
 impl ProcessNotes {
@@ -40,15 +49,43 @@ impl ProcessNotes {
         rows_in: u64,
         rows_out: u64,
     ) -> Self {
+        let cmd_str = command.into();
+        let timestamp_utc = Timestamp::now().to_string();
+        let command_hash = sha256_hex(cmd_str.as_bytes());
+        let job_seed = format!("{timestamp_utc}|{command_hash}|{rows_in}|{rows_out}");
+        let job_id = format!("rf-{}", &sha256_hex(job_seed.as_bytes())[..16]);
+
         Self {
-            command: command.into(),
+            command: cmd_str,
             input_files,
             rows_in,
             rows_out,
             duration_ms: 0,
-            timestamp_utc: Timestamp::now().to_string(),
+            timestamp_utc,
+            job_id,
+            role: "operator".to_owned(),
+            command_hash,
+            watermark_enabled: false,
         }
     }
+
+    /// Attaches active RBAC role and watermark toggle from `Policy`.
+    #[must_use]
+    pub fn with_security_context(
+        mut self,
+        role: impl Into<String>,
+        watermark_enabled: bool,
+    ) -> Self {
+        self.role = role.into();
+        self.watermark_enabled = watermark_enabled;
+        self
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
 }
 
 /// Summary returned after an atomic write succeeds.
@@ -191,6 +228,7 @@ pub fn write_multi_sheet_xlsx(
     }
 
     write_process_notes_sheet(&mut workbook, notes, sanitized_cells, &header_fmt)?;
+    write_watermark_if_enabled(&mut workbook, notes)?;
     workbook
         .save(&temp_path)
         .map_err(|e| IoError::Xlsx(e.to_string()))?;
@@ -517,6 +555,7 @@ fn write_xlsx_atomic(
     finalize_sheet(worksheet, last_data_row, &col_widths)?;
 
     write_process_notes_sheet(&mut workbook, notes, sanitized_cells, &header_fmt)?;
+    write_watermark_if_enabled(&mut workbook, notes)?;
 
     workbook
         .save(&temp_path)
@@ -750,6 +789,61 @@ fn write_process_notes_sheet(
         .map_err(|e| IoError::Xlsx(e.to_string()))?;
     sheet
         .set_column_width(1, 60.0)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    Ok(())
+}
+
+fn write_watermark_if_enabled(
+    workbook: &mut Workbook,
+    notes: &ProcessNotes,
+) -> Result<(), IoError> {
+    if !notes.watermark_enabled {
+        return Ok(());
+    }
+
+    let props = DocProperties::new()
+        .set_keywords("rowforge-watermarked")
+        .set_comment(format!(
+            "rowforge_job={} role={} command_hash={}",
+            notes.job_id, notes.role, notes.command_hash
+        ));
+    workbook.set_properties(&props);
+
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("_rf_watermark")
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet.set_hidden(true);
+
+    let rows = [
+        ("job_id", notes.job_id.as_str()),
+        ("role", notes.role.as_str()),
+        ("timestamp_utc", notes.timestamp_utc.as_str()),
+        ("command_hash", notes.command_hash.as_str()),
+    ];
+
+    for (idx, (k, v)) in rows.iter().enumerate() {
+        let row_u32 = idx as u32;
+        sheet
+            .write_string(row_u32, 0, *k)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        sheet
+            .write_string(row_u32, 1, *v)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    }
+
+    sheet
+        .write_string(4, 0, "rows_in")
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet
+        .write_number(4, 1, notes.rows_in as f64)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet
+        .write_string(5, 0, "rows_out")
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet
+        .write_number(5, 1, notes.rows_out as f64)
         .map_err(|e| IoError::Xlsx(e.to_string()))?;
 
     Ok(())
