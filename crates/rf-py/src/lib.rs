@@ -9,9 +9,12 @@ use std::time::Instant;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use rf_core::{execute_command, preview_command, CommandLang, CoreError, ENGINE_VERSION};
+use rf_core::{
+    execute_command_with_options, preview_command, CommandLang, CoreError, ExecutionOptions,
+    ENGINE_VERSION,
+};
 use rf_io::{read_table, write_table, ProcessNotes};
-use rf_security::{AuditEvent, AuditLog, PathGuard, Policy, SecurityError};
+use rf_security::{generate_age_keypair, AuditEvent, AuditLog, PathGuard, Policy, SecurityError};
 
 /// Returns the semantic version of the Rowforge Rust engine.
 #[pyfunction]
@@ -205,25 +208,29 @@ fn preview_command_file(
 
 /// Validates and atomically executes a natural-language data command under `policy.toml`.
 #[pyfunction]
-#[pyo3(signature = (policy_path, command, lang="en", confirmed_json=None, audit_log_path=None))]
+#[pyo3(signature = (policy_path, command, lang="en", confirmed_json=None, audit_log_path=None, confirm_large_export=false))]
 fn execute_command_file(
     policy_path: &str,
     command: &str,
     lang: &str,
     confirmed_json: Option<&str>,
     audit_log_path: Option<&str>,
+    confirm_large_export: bool,
 ) -> PyResult<String> {
     let (parsed_lang, confirmed) = parse_lang_and_confirmations(lang, confirmed_json)?;
     let (policy, guard) = load_policy_and_guard(policy_path)?;
     let audit_path = audit_log_path.map(Path::new);
 
-    match execute_command(
+    match execute_command_with_options(
         command,
         parsed_lang,
         &policy,
         &guard,
         &confirmed,
         audit_path,
+        ExecutionOptions {
+            confirm_large_export,
+        },
     ) {
         Ok(exec_res) => {
             let payload = serde_json::json!({
@@ -249,6 +256,56 @@ fn execute_command_file(
     }
 }
 
+/// Generates an `age` X25519 `(public_recipient, secret_identity)` pair as JSON.
+#[pyfunction]
+fn generate_age_identity() -> PyResult<String> {
+    let kp = generate_age_keypair();
+    let payload = serde_json::json!({
+        "public_recipient": kp.public_recipient,
+        "secret_identity": kp.secret_identity,
+    });
+    serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// Validates `policy.toml` (including signature check if required) and optional audit chain status.
+#[pyfunction]
+#[pyo3(signature = (policy_path, audit_log_path=None))]
+fn security_audit_summary(policy_path: &str, audit_log_path: Option<&str>) -> PyResult<String> {
+    let policy = Policy::load_from_file(Path::new(policy_path))
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let perms = policy.active_permissions();
+
+    let (audit_valid, audit_entries, audit_error) = if let Some(log_path) = audit_log_path {
+        let log = AuditLog::new(log_path);
+        match log.verify_chain() {
+            Ok(report) => (Some(report.valid), report.entry_count, None),
+            Err(err) => (Some(false), 0, Some(err.to_string())),
+        }
+    } else {
+        (None, 0, None)
+    };
+
+    let payload = serde_json::json!({
+        "active_role": policy.roles.active_role.as_str(),
+        "can_export": perms.can_export,
+        "can_unmask": perms.can_unmask,
+        "max_export_rows": perms.max_export_rows,
+        "require_policy_signature": policy.roles.require_policy_signature,
+        "block_macros": policy.files.block_macros,
+        "allow_symlinks": policy.files.allow_symlinks,
+        "block_unc_paths": policy.files.block_unc_paths,
+        "mask_columns": policy.export.mask_columns,
+        "watermark": policy.export.watermark,
+        "require_confirmation_over_rows": policy.export.require_confirmation_over_rows,
+        "encryption_enabled": policy.encryption.enabled,
+        "encryption_method": policy.encryption.method,
+        "audit_valid": audit_valid,
+        "audit_entries": audit_entries,
+        "audit_error": audit_error,
+    });
+    serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
 /// Native Rust extension module imported by Python as `rowforge_core`.
 #[pymodule]
 fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -259,5 +316,7 @@ fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(convert_data_file, m)?)?;
     m.add_function(wrap_pyfunction!(preview_command_file, m)?)?;
     m.add_function(wrap_pyfunction!(execute_command_file, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_age_identity, m)?)?;
+    m.add_function(wrap_pyfunction!(security_audit_summary, m)?)?;
     Ok(())
 }

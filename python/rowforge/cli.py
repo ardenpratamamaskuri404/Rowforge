@@ -253,6 +253,13 @@ def run_command(
         Path | None,
         typer.Option("--audit-log", help="Optional path to append audit log entry."),
     ] = None,
+    confirm_large_export: Annotated[
+        bool,
+        typer.Option(
+            "--confirm-large-export",
+            help="Explicitly confirm exports exceeding require_confirmation_over_rows.",
+        ),
+    ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Print full machine-readable JSON output."),
@@ -277,6 +284,7 @@ def run_command(
             lang,
             confirmed_json,
             str(audit_log) if audit_log is not None else None,
+            confirm_large_export,
         )
     except ValueError as exc:
         console.print(f"[red]Run failed:[/red] {exc}")
@@ -305,6 +313,8 @@ def run_command(
         f"({result['sanitized_cells']} formula cells sanitized) -> {result['output_path']} "
         f"({result['duration_ms']} ms)"
     )
+    if result.get("encrypted"):
+        console.print("[green]Encryption:[/green] Protected via age X25519 (.age)")
     if result.get("split_groups", 0) > 0:
         console.print(
             f"[green]Split groups written:[/green] {result['split_groups']} "
@@ -315,6 +325,51 @@ def run_command(
             f"[yellow]Malformed rows isolated ({result['issues_rows']}):[/yellow] "
             f"{result['issues_path']}"
         )
+
+
+@app.command("security-check")
+def security_check(
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    audit_log: Annotated[
+        Path | None,
+        typer.Option("--audit-log", help="Optional audit.log path to verify hash chain."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print machine-readable JSON security posture report."),
+    ] = False,
+) -> None:
+    """Verify policy hardening, RBAC role restrictions, encryption, and audit log integrity."""
+    try:
+        raw_json = rowforge_core.security_audit_summary(
+            str(policy_path),
+            str(audit_log) if audit_log is not None else None,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Security check failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    summary = json.loads(raw_json)
+    if summary.get("audit_valid") is False:
+        if json_output:
+            typer.echo(raw_json)
+        else:
+            console.print(f"[red]Audit chain tampered:[/red] {summary.get('audit_error')}")
+        raise typer.Exit(code=2)
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+
+    console.print(
+        f"[green]Security OK[/green] | Role: {summary['active_role']} "
+        f"| Unmask: {summary['can_unmask']} "
+        f"| Watermark: {summary['watermark']} "
+        f"| Encryption: {summary['encryption_enabled']} ({summary['encryption_method']})"
+    )
 
 
 @audit_app.command("verify")

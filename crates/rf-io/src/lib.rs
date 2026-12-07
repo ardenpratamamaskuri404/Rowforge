@@ -237,4 +237,74 @@ mod tests {
         let preview = loaded.preview_rows(10).unwrap();
         assert_eq!(preview[1][1], "ABC");
     }
+
+    #[test]
+    fn xlsx_writes_hidden_watermark_when_enabled() {
+        let (root, policy, guard) = setup_workspace();
+        let in_csv = root.path().join("data").join("sales.csv");
+        std::fs::write(&in_csv, "id,amount\n1,500\n").unwrap();
+
+        let loaded = read_table(&in_csv, &policy, &guard, None).unwrap();
+        let out_xlsx = root.path().join("output").join("watermarked.xlsx");
+        let notes = ProcessNotes::new(
+            "from sales.csv save to watermarked.xlsx",
+            vec!["sales.csv".to_owned()],
+            1,
+            1,
+        )
+        .with_security_context(policy.roles.active_role.as_str(), true);
+
+        write_table(&loaded, &out_xlsx, &policy, &guard, &notes).unwrap();
+        let mut wb: Xlsx<_> = open_workbook(&out_xlsx).unwrap();
+        assert!(wb.sheet_names().contains(&"_rf_watermark".to_owned()));
+
+        let wm = wb.worksheet_range("_rf_watermark").unwrap();
+        let rows: Vec<Vec<Data>> = wm.rows().map(<[Data]>::to_vec).collect();
+        assert_eq!(rows[0][0], Data::String("job_id".to_owned()));
+        assert_eq!(rows[1][1], Data::String("operator".to_owned()));
+
+        // Verify workbook.xml marks `_rf_watermark` as hidden
+        let archive_file = std::fs::File::open(&out_xlsx).unwrap();
+        let mut archive = zip::ZipArchive::new(archive_file).unwrap();
+        let mut workbook_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("xl/workbook.xml").unwrap(),
+            &mut workbook_xml,
+        )
+        .unwrap();
+        assert!(workbook_xml.contains("name=\"_rf_watermark\""));
+        assert!(workbook_xml.contains("state=\"hidden\""));
+    }
+
+    #[test]
+    fn reader_fuzz_corpus_never_panics_on_corrupted_csv_or_xlsx_bytes() {
+        let (root, policy, guard) = setup_workspace();
+        let malformed_csvs: [&[u8]; 6] = [
+            b"",
+            b"\xFF\xFE\x00\x00bad-utf8",
+            b"a,b,c\n\"unterminated,2,3\n4,5,6,7,8\n",
+            b"col1,col2\n=1+1,\r\n\0\0\0",
+            b"h1\nh2,h3\n\n\n",
+            b"a,b\n1,\"nested \"\"quotes\"\"\"\"\n",
+        ];
+
+        for (idx, payload) in malformed_csvs.iter().enumerate() {
+            let p = root.path().join("data").join(format!("fuzz_{idx}.csv"));
+            std::fs::write(&p, payload).unwrap();
+            let _ = read_table(&p, &policy, &guard, None);
+        }
+
+        let malformed_zips: [&[u8]; 4] = [
+            b"not a zip at all",
+            b"PK\x03\x04\x00\x00\x00truncated",
+            b"\x00\x00\x00\x00",
+            b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        ];
+        for (idx, payload) in malformed_zips.iter().enumerate() {
+            let p = root.path().join("data").join(format!("fuzz_{idx}.xlsx"));
+            std::fs::write(&p, payload).unwrap();
+            let _ = inspect_input_file(&p, &policy, &guard);
+            let _ = read_table(&p, &policy, &guard, None);
+        }
+    }
 }

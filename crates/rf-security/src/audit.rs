@@ -106,6 +106,7 @@ impl AuditLog {
         let line = serde_json::to_string(&record)?;
         writeln!(file, "{line}")?;
         file.flush()?;
+        crate::crypto::restrict_file_permissions(&self.path)?;
 
         Ok(record)
     }

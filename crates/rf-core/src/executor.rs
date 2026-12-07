@@ -17,7 +17,10 @@ use rf_io::{
     parse_flexible_date, write_multi_sheet_xlsx, write_split_folder, write_table, ColumnQuality,
     FileFormat, InferredType, LoadedTable, ProcessNotes, QualityReport,
 };
-use rf_security::{redact_command_literals, AuditEvent, AuditLog, PathGuard, Policy};
+use rf_security::{
+    encrypt_file_age, redact_command_literals, AuditEvent, AuditLog, PathGuard, Policy,
+    SecurityError,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::ast::{CompareOp, FilterExpr, Literal, PipelineStep, SourceSpec};
@@ -47,6 +50,12 @@ pub struct PreviewResult {
     pub resolutions: Vec<ColumnMatch>,
 }
 
+/// Execution flags controlling interactive threshold confirmations.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExecutionOptions {
+    pub confirm_large_export: bool,
+}
+
 /// Result of executing a command and writing an atomic output file (or split folder/sheets).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionResult {
@@ -60,6 +69,7 @@ pub struct ExecutionResult {
     pub sanitized_cells: u64,
     pub sheets_written: usize,
     pub split_groups: usize,
+    pub encrypted: bool,
     pub issues_path: Option<String>,
     pub issues_rows: u64,
     pub headers: Vec<String>,
@@ -113,7 +123,7 @@ pub fn preview_command(
     })
 }
 
-/// Executes a validated command end-to-end and atomically writes the output(s) + audit entry.
+/// Executes a validated command end-to-end with default options.
 pub fn execute_command(
     raw_command: &str,
     lang: CommandLang,
@@ -121,6 +131,28 @@ pub fn execute_command(
     guard: &PathGuard,
     confirmed_columns: &HashMap<String, String>,
     audit_log_path: Option<&Path>,
+) -> Result<ExecutionResult, CoreError> {
+    execute_command_with_options(
+        raw_command,
+        lang,
+        policy,
+        guard,
+        confirmed_columns,
+        audit_log_path,
+        ExecutionOptions::default(),
+    )
+}
+
+/// Executes a validated command end-to-end with RBAC export masking, threshold gating,
+/// optional `age` encryption, hidden `.xlsx` watermarks, and tamper-evident audit logging.
+pub fn execute_command_with_options(
+    raw_command: &str,
+    lang: CommandLang,
+    policy: &Policy,
+    guard: &PathGuard,
+    confirmed_columns: &HashMap<String, String>,
+    audit_log_path: Option<&Path>,
+    options: ExecutionOptions,
 ) -> Result<ExecutionResult, CoreError> {
     let started = Instant::now();
     let (plan, inputs) = build_plan(raw_command, lang, policy, guard, confirmed_columns, true)?;
@@ -130,12 +162,30 @@ pub fn execute_command(
     let output_rows = transformed.total_rows();
     let issues_rows = issues.len();
 
+    if output_rows > policy.export.require_confirmation_over_rows && !options.confirm_large_export {
+        let limit = policy.export.require_confirmation_over_rows;
+        return Err(CoreError::Validation(match lang {
+            CommandLang::En => format!(
+                "Export confirmation required: {output_rows} rows exceeds policy.export.require_confirmation_over_rows ({limit}). Re-run with `--confirm-large-export`."
+            ),
+            CommandLang::Id => format!(
+                "Konfirmasi ekspor diperlukan: {output_rows} baris melebihi batas require_confirmation_over_rows ({limit}). Jalankan ulang dengan `--confirm-large-export`."
+            ),
+        }));
+    }
+
     let output_path = plan.output_path.as_ref().ok_or_else(|| {
         CoreError::Validation(match lang {
             CommandLang::En => "Missing output destination path.".to_owned(),
             CommandLang::Id => "Path tujuan output tidak ditemukan.".to_owned(),
         })
     })?;
+
+    let export_table = if !policy.active_permissions().can_unmask {
+        mask_table_for_export(&transformed, policy)?
+    } else {
+        transformed.clone()
+    };
 
     let input_files_str: Vec<String> = plan
         .input_paths
@@ -147,13 +197,14 @@ pub fn execute_command(
         input_files_str.clone(),
         input_rows,
         output_rows,
-    );
+    )
+    .with_security_context(policy.roles.active_role.as_str(), policy.export.watermark);
     notes.duration_ms = started.elapsed().as_millis() as u64;
 
     let (primary_out, all_out_paths, out_format, sanitized_cells, sheets_written, split_groups) =
         if let Some(split_spec) = &plan.ast.split {
-            let batch = coalesce_batches(&transformed)?;
-            let groups = apply_split(&transformed, &batch, split_spec)?;
+            let batch = coalesce_batches(&export_table)?;
+            let groups = apply_split(&export_table, &batch, split_spec)?;
             let group_count = groups.len();
             if plan.output_is_folder {
                 let folder_name = plan
@@ -197,7 +248,7 @@ pub fn execute_command(
                 )
             }
         } else {
-            let summary = write_table(&transformed, output_path, policy, guard, &notes)?;
+            let summary = write_table(&export_table, output_path, policy, guard, &notes)?;
             let p_str = summary.output_path.display().to_string();
             (
                 p_str.clone(),
@@ -209,11 +260,44 @@ pub fn execute_command(
             )
         };
 
-    let issues_path = if !issues.is_empty() {
+    let mut issues_path = if !issues.is_empty() {
         let written = write_masked_issues_csv(issues, output_path, policy, guard, &notes)?;
         Some(written.display().to_string())
     } else {
         None
+    };
+
+    let (final_primary_out, final_all_paths, encrypted) = if policy.encryption.enabled {
+        if !policy.encryption.method.eq_ignore_ascii_case("age") {
+            return Err(CoreError::Security(SecurityError::CryptoError(format!(
+                "unsupported encryption method '{}'; only 'age' is supported",
+                policy.encryption.method
+            ))));
+        }
+        let recipient_path = Path::new(&policy.encryption.recipient_key_file);
+        let mut enc_paths = Vec::with_capacity(all_out_paths.len());
+        for plain in &all_out_paths {
+            let plain_path = Path::new(plain);
+            let age_path = append_age_extension(plain_path);
+            encrypt_file_age(plain_path, recipient_path, &age_path)?;
+            std::fs::remove_file(plain_path)?;
+            enc_paths.push(age_path.display().to_string());
+        }
+        if let Some(ref mut ip) = issues_path {
+            let plain_ip = Path::new(ip);
+            let age_ip = append_age_extension(plain_ip);
+            encrypt_file_age(plain_ip, recipient_path, &age_ip)?;
+            std::fs::remove_file(plain_ip)?;
+            *ip = age_ip.display().to_string();
+        }
+        let primary_display = if plan.output_is_folder {
+            primary_out
+        } else {
+            enc_paths.first().cloned().unwrap_or(primary_out)
+        };
+        (primary_display, enc_paths, true)
+    } else {
+        (primary_out, all_out_paths, false)
     };
 
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -227,7 +311,7 @@ pub fn execute_command(
             input_files: input_files_str,
             row_count_in: input_rows,
             row_count_out: output_rows,
-            output_file: &primary_out,
+            output_file: &final_primary_out,
             status: "success",
         })?;
     }
@@ -242,17 +326,95 @@ pub fn execute_command(
         ast_json,
         input_rows,
         output_rows,
-        output_path: primary_out,
-        output_paths: all_out_paths,
-        output_format: out_format,
+        output_path: final_primary_out,
+        output_paths: final_all_paths,
+        output_format: if encrypted {
+            format!("{out_format}.age")
+        } else {
+            out_format
+        },
         sanitized_cells,
         sheets_written,
         split_groups,
+        encrypted,
         issues_path,
         issues_rows,
         headers: transformed.headers,
         preview_rows,
         duration_ms,
+    })
+}
+
+fn append_age_extension(path: &Path) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".age");
+    std::path::PathBuf::from(os)
+}
+
+/// Returns a copy of `table` where all `policy.export.mask_columns` are partially redacted.
+pub fn mask_table_for_export(
+    table: &LoadedTable,
+    policy: &Policy,
+) -> Result<LoadedTable, CoreError> {
+    if policy.export.mask_columns.is_empty() {
+        return Ok(table.clone());
+    }
+
+    let batch = coalesce_batches(table)?;
+    let mask_flags: Vec<bool> = table
+        .headers
+        .iter()
+        .map(|h| {
+            policy
+                .export
+                .mask_columns
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(h))
+        })
+        .collect();
+
+    if !mask_flags.iter().any(|b| *b) {
+        return Ok(table.clone());
+    }
+
+    let mut fields: Vec<Field> = batch
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
+
+    for (idx, should_mask) in mask_flags.iter().enumerate() {
+        if !*should_mask {
+            continue;
+        }
+        let col = &columns[idx];
+        let mut masked_vals: Vec<Option<String>> = Vec::with_capacity(batch.num_rows());
+        for r in 0..batch.num_rows() {
+            if col.is_null(r) {
+                masked_vals.push(None);
+            } else {
+                let s = array_value_to_string(col.as_ref(), r)
+                    .map_err(|e| CoreError::Execution(e.to_string()))?;
+                masked_vals.push(Some(mask_sensitive_value(&s)));
+            }
+        }
+        let refs: Vec<Option<&str>> = masked_vals.iter().map(|o| o.as_deref()).collect();
+        columns[idx] = Arc::new(StringArray::from(refs));
+        fields[idx] = Field::new(fields[idx].name(), DataType::Utf8, true);
+    }
+
+    let new_schema = Arc::new(Schema::new(fields));
+    let new_batch = RecordBatch::try_new(new_schema.clone(), columns)
+        .map_err(|e| CoreError::Execution(format!("export column masking failed: {e}")))?;
+
+    Ok(LoadedTable {
+        headers: table.headers.clone(),
+        schema: new_schema,
+        batches: vec![new_batch],
+        quality: table.quality.clone(),
+        source_format: table.source_format,
     })
 }
 

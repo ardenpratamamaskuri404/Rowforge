@@ -8,6 +8,7 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "Transitive dependency of apache arrow-rs/parquet; first-party crates use jiff and zero network crates are present" },
+    { id = "RUSTSEC-2026-0620", reason = "Only affects nightly/explicit avx512 backend of curve25519-dalek; Rowforge compiles strictly on stable Rust without avx512 cfg (x25519-dalek/ed25519-dalek require ^4)" },
 ]
 
 [licenses]

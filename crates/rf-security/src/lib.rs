@@ -6,6 +6,7 @@
 //! - `audit`: SHA-256 hash-chained tamper-evident audit log & literal redaction
 
 pub mod audit;
+pub mod crypto;
 pub mod errors;
 pub mod path_guard;
 pub mod policy;
@@ -13,6 +14,12 @@ pub mod policy;
 pub use audit::{
     redact_command_literals, AuditEntryPayload, AuditEvent, AuditLog, AuditRecord,
     AuditVerification,
+};
+pub use crypto::{
+    decrypt_bytes_age, encrypt_bytes_age, encrypt_file_age, generate_age_keypair,
+    generate_ed25519_keypair, load_age_recipient_from_file, restrict_file_permissions,
+    sign_bytes_ed25519, verify_bytes_ed25519, verify_policy_signature_file, AgeKeypair,
+    Ed25519Keypair,
 };
 pub use errors::SecurityError;
 pub use path_guard::PathGuard;

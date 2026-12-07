@@ -18,7 +18,8 @@ pub use ast::{
 };
 pub use errors::{CommandLang, CoreError};
 pub use executor::{
-    execute_command, mask_sensitive_value, preview_command, ExecutionResult, PreviewResult,
+    execute_command, execute_command_with_options, mask_sensitive_value, mask_table_for_export,
+    preview_command, ExecutionOptions, ExecutionResult, PreviewResult,
 };
 pub use parser::parse_command;
 pub use planner::{build_plan, explain_ast, PlannedInputs, ValidatedPlan};
@@ -566,5 +567,149 @@ signing_algorithm = "hmac-sha256"
         assert_eq!(sx_res.split_groups, 1);
         assert_eq!(sx_res.sheets_written, 1);
         assert!(Path::new(&sx_res.output_path).exists());
+    }
+
+    #[test]
+    fn stage4_unprivileged_export_masking_threshold_gate_and_age_encryption() {
+        let tmp = tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        let recipe_dir = tmp.path().join("recipes");
+        let keys_dir = tmp.path().join("keys");
+        fs::create_dir_all(&input_dir).unwrap();
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::create_dir_all(&recipe_dir).unwrap();
+        fs::create_dir_all(&keys_dir).unwrap();
+
+        let mut csv = String::from("id,nik,city\n");
+        for i in 1..=6 {
+            csv.push_str(&format!("{i},320101010101{i:04},Jakarta\n"));
+        }
+        fs::write(input_dir.join("pii.csv"), csv).unwrap();
+
+        let kp = rf_security::generate_age_keypair();
+        let rec_file = keys_dir.join("recipient.pub");
+        fs::write(&rec_file, format!("{}\n", kp.public_recipient)).unwrap();
+
+        let toml = format!(
+            r#"
+[workspace]
+input_dirs = ["{}"]
+output_dir = "{}"
+recipe_dir = "{}"
+
+[limits]
+max_input_mb = 50
+max_rows = 100000
+max_output_rows = 100000
+max_columns = 100
+max_cell_chars = 8192
+max_decompress_ratio = 50
+max_total_uncompressed_mb = 200
+max_zip_entries = 1000
+timeout_seconds = 60
+
+[files]
+allowed_read = ["xlsx", "csv", "tsv", "parquet"]
+allowed_write = ["xlsx", "csv", "tsv", "parquet"]
+block_macros = true
+allow_symlinks = false
+block_unc_paths = true
+
+[roles]
+active_role = "operator"
+require_policy_signature = false
+
+[roles.viewer]
+can_preview = true
+can_export = false
+max_export_rows = 0
+can_unmask = false
+can_modify_policy = false
+
+[roles.operator]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = false
+can_modify_policy = false
+
+[roles.admin]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = true
+can_modify_policy = true
+
+[export]
+allow_full_export = false
+require_confirmation_over_rows = 3
+mask_columns = ["nik"]
+watermark = true
+
+[encryption]
+enabled = true
+method = "age"
+recipient_key_file = "{}"
+
+[recipes]
+require_signature = false
+signing_algorithm = "hmac-sha256"
+"#,
+            input_dir.display().to_string().replace('\\', "/"),
+            output_dir.display().to_string().replace('\\', "/"),
+            recipe_dir.display().to_string().replace('\\', "/"),
+            rec_file.display().to_string().replace('\\', "/"),
+        );
+        let policy = Policy::from_toml_str(&toml).unwrap();
+        let guard = PathGuard::new(
+            &policy.workspace.input_dirs,
+            &policy.workspace.output_dir,
+            policy.files.allow_symlinks,
+            policy.files.block_unc_paths,
+        )
+        .unwrap();
+
+        let cmd = r#"from "pii.csv" save to "masked.csv""#;
+
+        // 1. Threshold (>3 rows) blocks execution without explicit confirmation
+        let blocked = execute_command_with_options(
+            cmd,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+            ExecutionOptions {
+                confirm_large_export: false,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(blocked, CoreError::Validation(_)));
+
+        // 2. Confirmed execution encrypts output with age + masks nik inside ciphertext
+        let exec = execute_command_with_options(
+            cmd,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+            ExecutionOptions {
+                confirm_large_export: true,
+            },
+        )
+        .unwrap();
+
+        assert!(exec.encrypted);
+        assert_eq!(exec.output_format, "csv.age");
+        assert!(!output_dir.join("masked.csv").exists());
+        assert!(output_dir.join("masked.csv.age").exists());
+
+        let ct = fs::read(output_dir.join("masked.csv.age")).unwrap();
+        let pt = rf_security::decrypt_bytes_age(&ct, &kp.secret_identity).unwrap();
+        let decrypted_csv = String::from_utf8(pt).unwrap();
+        assert!(decrypted_csv.contains("3201********0001"));
+        assert!(!decrypted_csv.contains("3201010101010001"));
     }
 }

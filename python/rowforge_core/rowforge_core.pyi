@@ -24,4 +24,10 @@ def execute_command_file(
     lang: str = "en",
     confirmed_json: str | None = None,
     audit_log_path: str | None = None,
+    confirm_large_export: bool = False,
+) -> str: ...
+def generate_age_identity() -> str: ...
+def security_audit_summary(
+    policy_path: str,
+    audit_log_path: str | None = None,
 ) -> str: ...

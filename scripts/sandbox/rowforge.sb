@@ -1,0 +1,7 @@
+(version 1)
+;; Rowforge strict offline Seatbelt profile for macOS sandbox-exec
+(allow default)
+(deny network-outbound)
+(deny network-inbound)
+(deny network-bind)
+(deny system-socket)
