@@ -12,3 +12,16 @@ def convert_data_file(
     output_path: str,
     audit_log_path: str | None = None,
 ) -> str: ...
+def preview_command_file(
+    policy_path: str,
+    command: str,
+    lang: str = "en",
+    confirmed_json: str | None = None,
+) -> str: ...
+def execute_command_file(
+    policy_path: str,
+    command: str,
+    lang: str = "en",
+    confirmed_json: str | None = None,
+    audit_log_path: str | None = None,
+) -> str: ...
