@@ -21,10 +21,11 @@ def test_version_consistency_v1() -> None:
     cargo_toml = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     py_toml = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-    assert cargo_toml["workspace"]["package"]["version"] == "1.0.0"
-    assert py_toml["project"]["version"] == "1.0.0"
-    assert rowforge.__version__ == "1.0.0"
-    assert rowforge_core.core_version() == "1.0.0"
+    expected = py_toml["project"]["version"]
+    assert re.fullmatch(r"1\.\d+\.\d+", expected)
+    assert cargo_toml["workspace"]["package"]["version"] == expected
+    assert rowforge.__version__ == expected
+    assert rowforge_core.core_version() == expected
 
 
 def test_release_documentation_and_before_after_present() -> None:
@@ -33,20 +34,21 @@ def test_release_documentation_and_before_after_present() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     sec_arch = (ROOT / "docs" / "security" / "security-architecture.md").read_text(encoding="utf-8")
 
+    assert "## [1.0.1]" in changelog
     assert "## [1.0.0]" in changelog
     assert "Quickstart" in quickstart
     assert "## Before & After Example" in readme
-    assert "Release Security Checklist (v1.0.0 Sign-Off)" in sec_arch
+    assert "Release Security Checklist (v1.0.1 Sign-Off)" in sec_arch
     assert "- [ ]" not in sec_arch
 
 
 def test_generate_cyclonedx_spdx_sboms_and_sha256_manifest(tmp_path: Path) -> None:
     cargo_lock = ROOT / "Cargo.lock"
-    cdx = generate_sbom.build_cyclonedx_sbom("1.0.0", cargo_lock, include_python=True)
-    spdx = generate_sbom.build_spdx_sbom("1.0.0", cargo_lock, include_python=True)
+    cdx = generate_sbom.build_cyclonedx_sbom("1.0.1", cargo_lock, include_python=True)
+    spdx = generate_sbom.build_spdx_sbom("1.0.1", cargo_lock, include_python=True)
 
     assert cdx["bomFormat"] == "CycloneDX"
-    assert cdx["metadata"]["component"]["version"] == "1.0.0"
+    assert cdx["metadata"]["component"]["version"] == "1.0.1"
     assert any(c["name"] == "rf-core" for c in cdx["components"])
     assert any(c["name"].lower() == "typer" for c in cdx["components"])
 

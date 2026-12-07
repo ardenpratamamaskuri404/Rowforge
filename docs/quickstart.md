@@ -46,3 +46,4 @@ Look for the **`🔒 Offline`** badge at the top-right: nothing ever leaves your
 
 - **`Ctrl+O`** Open file · **`Ctrl+Enter`** Run · **`Ctrl+S`** Save as signed `.rfr` recipe · **`Ctrl+Z`** Undo last run · **`Ctrl+H`** Audit History · **`F1`** Full Command Dictionary.
 - Macro-enabled Excel files (`.xlsm`, `.xlsb`, `.xls`) are automatically blocked for your safety; re-save them as `.xlsx` in Excel first.
+- Before running downloaded releases (`v1.0.1`), verify integrity with `sha256sum -c SHA256SUMS.txt` and `gh attestation verify`—or run offline via `docker run --rm --network=none ghcr.io/ardenpratamamaskuri404/rowforge:1.0.1`.

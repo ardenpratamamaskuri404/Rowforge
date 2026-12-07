@@ -1,6 +1,6 @@
 FROM python:3.13-slim-bookworm
 
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 LABEL org.opencontainers.image.title="Rowforge" \
       org.opencontainers.image.description="Local-first, offline, deterministic data workbench CLI (Rust + Apache Arrow)" \
       org.opencontainers.image.source="https://github.com/ardenpratamamaskuri404/Rowforge" \
@@ -9,7 +9,10 @@ LABEL org.opencontainers.image.title="Rowforge" \
 
 WORKDIR /tmp/pkg
 COPY rowforge-*linux*.whl ./
-RUN pip install --no-cache-dir ./rowforge-*linux*.whl \
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir ./rowforge-*linux*.whl \
     && rowforge version \
     && rm -rf /tmp/pkg \
     && useradd --create-home --uid 10001 rowforge \

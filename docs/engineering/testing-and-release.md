@@ -36,12 +36,15 @@ Every Pull Request targeting `main` must pass:
 
 ## Release Process
 
-1. Tag release using Semantic Versioning (`vX.Y.Z`) and generate changelog.
-2. Automated cross-platform builds (pinned GitHub Actions SHAs):
-   - Windows (`.exe` / installer, Authenticode code-signed)
-   - macOS (`.app` / `.dmg`, Apple-signed & notarized)
-   - Linux (`AppImage` / Python wheel)
-3. Automated CI malware scan (ClamAV) on all release artifacts before publishing.
-4. Publish SHA-256 checksums, release signatures, and SLSA Build Provenance (`actions/attest-build-provenance`).
-5. Attach CycloneDX/SPDX Software Bill of Materials (SBOM).
-6. Include a 1-page quickstart guide for non-technical users.
+1. Tag release using Semantic Versioning (`vX.Y.Z`) and update [CHANGELOG.md](../../CHANGELOG.md).
+2. Automated cross-platform builds (pinned GitHub Actions SHAs) in `.github/workflows/release.yml`:
+   - Windows (`x86_64`): PyInstaller desktop bundle (`.zip`) + native Python/Rust wheel (`.whl`)
+   - macOS (`arm64`): PyInstaller desktop bundle (`.tar.gz`) + native Python/Rust wheel (`.whl`)
+   - Linux (`x86_64`): PyInstaller desktop bundle (`.tar.gz`), native wheel (`.whl`), and non-root OCI container (`ghcr.io/ardenpratamamaskuri404/rowforge`)
+   *(Note: paid Authenticode EV / Apple Developer ID notarization require external commercial signing certificates; users verify binary origin via SLSA Build Provenance below.)*
+3. Automated fail-closed CI security scans before publishing:
+   - Fail-closed ClamAV antivirus scan (`clamscan -r --infected`) across all assembled release artifacts
+   - Trivy vulnerability & secret scan (`aquasecurity/trivy-action`, failing on fixable `CRITICAL`/`HIGH`) across both release archives and the OCI container image
+4. Publish `SHA256SUMS.txt` checksums and **SLSA Build Provenance** (`actions/attest-build-provenance`) for both release archives and the GHCR OCI container digest.
+5. Attach CycloneDX v1.5 (`*.cdx.json`) and SPDX v2.3 (`*.spdx.json`) Software Bills of Materials (SBOMs).
+6. Maintain a 1-page quickstart guide (`docs/quickstart.md`) for non-technical users.

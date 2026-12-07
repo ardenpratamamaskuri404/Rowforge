@@ -92,7 +92,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="1.0.0"
+            VERSION="1.0.1"
           fi
           if [ -x ".venv/bin/python" ]; then
             .venv/bin/python packaging/generate_sbom.py --version "$VERSION" --target "${{ matrix.target }}" --out-dir release-dist
@@ -131,15 +131,25 @@ jobs:
           python3 packaging/generate_sbom.py --checksums-only --out-dir assembled
           cat assembled/SHA256SUMS.txt
 
-      - name: Run ClamAV antivirus scan on release artifacts
+      - name: Run fail-closed ClamAV antivirus scan on release artifacts
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clamav
-          if sudo freshclam; then
-            clamscan -r --infected assembled/
-          else
-            echo "ClamAV signature DB update skipped due to mirror rate limit."
+          sudo systemctl stop clamav-freshclam || true
+          if [ ! -f /var/lib/clamav/daily.cvd ] && [ ! -f /var/lib/clamav/daily.cld ]; then
+            sudo freshclam --stdout --log=/tmp/freshclam.log
           fi
+          clamscan -r --infected assembled/
+
+      - name: Run Trivy security & secret scan on release artifacts
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: "fs"
+          scan-ref: "assembled"
+          scanners: "vuln,secret"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
 
       - name: Attest SLSA Build Provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -162,6 +172,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -175,27 +187,54 @@ jobs:
       - name: Copy Dockerfile into build context
         run: cp Dockerfile pkg-ctx/Dockerfile
 
-      - name: Log in to GitHub Container Registry
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-
-      - name: Build, smoke-test offline, and push OCI container package
+      - name: Build & smoke-test offline OCI container image
         run: |
           OWNER_LOWER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           IMAGE="ghcr.io/${OWNER_LOWER}/rowforge"
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="1.0.0"
+            VERSION="1.0.1"
           fi
+          echo "IMAGE_REF=${IMAGE}:${VERSION}" >> "$GITHUB_ENV"
+          echo "IMAGE_NAME=${IMAGE}" >> "$GITHUB_ENV"
+          echo "IMAGE_VERSION=${VERSION}" >> "$GITHUB_ENV"
           docker build \
             --build-arg "VERSION=${VERSION}" \
             -t "${IMAGE}:${VERSION}" \
             -t "${IMAGE}:latest" \
             pkg-ctx
           docker run --rm --network=none "${IMAGE}:${VERSION}" version
-          docker push "${IMAGE}:${VERSION}"
+
+      - name: Scan OCI container image for vulnerabilities & secrets (Trivy)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: "image"
+          image-ref: ${{ env.IMAGE_REF }}
+          scanners: "vuln,secret"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push OCI container package & capture digest
+        id: push-oci
+        run: |
+          docker push "${IMAGE_NAME}:${IMAGE_VERSION}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            docker push "${IMAGE}:latest"
+            docker push "${IMAGE_NAME}:latest"
           fi
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_NAME}:${IMAGE_VERSION}" | cut -d'@' -f2)"
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest SLSA Build Provenance for OCI container image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push-oci.outputs.image }}
+          subject-digest: ${{ steps.push-oci.outputs.digest }}
+          push-to-registry: true

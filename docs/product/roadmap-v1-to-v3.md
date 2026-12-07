@@ -24,7 +24,7 @@ Every major version preserves Rowforge's non-negotiable invariants: **100% offli
 - **Core Capabilities**:
   - Hardened I/O for `.xlsx`, `.csv`, `.tsv`, `.parquet` (ZIP bomb caps, macro rejection, formula sanitization, atomic writes).
   - Bilingual deterministic command parser (`en` & `id`) with 11 core intents, 3-tier + fuzzy column confirmation, `"I understand: ..."` explanation, and 20-row masked preview.
-  - Polars lazy/streaming execution targeting 500k–1M row datasets under 2 GB RAM.
+  - Apache Arrow (`arrow-rs`) streaming execution targeting 500k–1M row datasets under 2 GB RAM.
   - Full security suite: `policy.toml`, workspace sandboxing, RBAC (`viewer`/`operator`/`admin`), sensitive column masking, hidden `.xlsx` watermarks, optional `age` encryption, signed `.rfr` recipes, and SHA-256 hash-chained audit logs.
   - `Typer` CLI + `PySide6` Desktop GUI (light/dark tokens, virtualized preview, recipe manager, audit verifier).
   - Cross-platform release bundles (Windows/macOS/Linux), SHA-256 checksums, SBOM, and 1-page quickstart.

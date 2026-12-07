@@ -4,6 +4,13 @@ All notable changes to **Rowforge** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-07
+
+### Security & Release Hardening
+- **Fail-Closed ClamAV Antivirus Gate**: Fixed `clamav-freshclam` daemon log-lock conflict on Ubuntu runners and removed silent fallback so `clamscan` strictly scans all release artifacts before publishing.
+- **Trivy Vulnerability & Secret Scanning**: Added pinned `aquasecurity/trivy-action` scans across release filesystems (`assembled/`) and the GHCR OCI container image (blocking push on fixable `CRITICAL`/`HIGH` vulnerabilities or leaked secrets), plus Debian base upgrades inside `Dockerfile`.
+- **OCI Container SLSA Build Provenance**: Enabled `actions/attest-build-provenance` (`push-to-registry: true`) on `ghcr.io/ardenpratamamaskuri404/rowforge` container digests (`gh attestation verify oci://...`).
+
 ## [1.0.0] - 2026-12-07
 
 ### Added
