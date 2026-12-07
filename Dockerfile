@@ -13,8 +13,9 @@ RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir ./rowforge-*linux*.whl \
+    && pip uninstall -y pip setuptools wheel \
+    && rm -rf /tmp/pkg /root/.cache /usr/local/lib/python3.*/ensurepip \
     && rowforge version \
-    && rm -rf /tmp/pkg \
     && useradd --create-home --uid 10001 rowforge \
     && mkdir -p /workspace \
     && chown -R rowforge:rowforge /workspace
