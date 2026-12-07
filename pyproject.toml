@@ -39,6 +39,8 @@ rowforge-gui = "rowforge.gui:launch_gui"
 manifest-path = "crates/rf-py/Cargo.toml"
 module-name = "rowforge_core"
 python-source = "python"
+python-packages = ["rowforge", "rowforge_core"]
+include = ["python/rowforge/gui/tokens.json"]
 features = ["pyo3/extension-module"]
 
 [tool.ruff]
