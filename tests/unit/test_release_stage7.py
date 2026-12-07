@@ -38,7 +38,7 @@ def test_release_documentation_and_before_after_present() -> None:
     assert "## [1.0.0]" in changelog
     assert "Quickstart" in quickstart
     assert "## Before & After Example" in readme
-    assert "Release Security Checklist (v1.0.0 Sign-Off)" in sec_arch
+    assert "Release Security Checklist (v1.0.1 Sign-Off)" in sec_arch
     assert "- [ ]" not in sec_arch
 
 
