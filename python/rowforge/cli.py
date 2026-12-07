@@ -206,6 +206,13 @@ def plan_command(
     if preview["masked_columns"]:
         masked_list = ", ".join(preview["masked_columns"])
         console.print(f"[yellow]Masked PII columns:[/yellow] {masked_list}")
+    if preview.get("issues_rows", 0) > 0:
+        console.print(
+            f"[yellow]Malformed rows isolated:[/yellow] {preview['issues_rows']} -> -issues.csv"
+        )
+    if preview.get("split_group_counts"):
+        groups_summary = ", ".join(f"{name}: {cnt}" for name, cnt in preview["split_group_counts"])
+        console.print(f"[green]Split groups:[/green] {groups_summary}")
     if preview["requires_large_export_confirmation"]:
         console.print(
             "[yellow]Warning:[/yellow] Dataset exceeds require_confirmation_over_rows limit."
@@ -298,6 +305,16 @@ def run_command(
         f"({result['sanitized_cells']} formula cells sanitized) -> {result['output_path']} "
         f"({result['duration_ms']} ms)"
     )
+    if result.get("split_groups", 0) > 0:
+        console.print(
+            f"[green]Split groups written:[/green] {result['split_groups']} "
+            f"({len(result.get('output_paths', []))} file(s))"
+        )
+    if result.get("issues_path"):
+        console.print(
+            f"[yellow]Malformed rows isolated ({result['issues_rows']}):[/yellow] "
+            f"{result['issues_path']}"
+        )
 
 
 @audit_app.command("verify")
