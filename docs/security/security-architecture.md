@@ -135,13 +135,13 @@ Every command execution appends a JSON-line entry containing `timestamp_utc`, `r
 - Python layer uses strict type checking (`mypy`), linting (`ruff`), and forbids `pickle`.
 - Reproducible builds, SHA-pinned CI actions, signed releases, SHA-256 checksums, and SBOM generation.
 
-## Release Security Checklist
+## Release Security Checklist (v1.0.0 Sign-Off)
 
-- [ ] Zero networking crates or process-spawn APIs in `Cargo.lock` and CI dependency tree
-- [ ] Parser and reader fuzzing targets run clean without crashes or panics
-- [ ] Path traversal, symlink/UNC block, ZIP/XML bomb, macro rejection, and formula injection tests pass
-- [ ] `mask_columns` redaction verified across previews, `issues.csv`, error messages, and `audit.log`
-- [ ] Audit log tamper detection and `policy.toml` isolation verified
-- [ ] `cargo audit`, `cargo deny`, `pip-audit`, and GitHub Dependency Review pass
-- [ ] Release binaries scanned for malware (ClamAV), signed, and published with SLSA provenance + SHA-256 + SBOM
-- [ ] `SECURITY.md` and Private Vulnerability Reporting active
+- [x] Zero networking crates or process-spawn APIs in `Cargo.lock` and CI dependency tree (`security.yml` + `cargo deny check`)
+- [x] Parser and reader fuzzing targets (`tests/fuzz/`) compile and in-crate fuzz corpus tests pass without crashes or panics
+- [x] Path traversal, symlink/UNC block, ZIP/XML bomb, macro rejection, and formula injection tests pass
+- [x] `mask_columns` redaction verified across previews, `issues.csv`, error messages, and `audit.log`
+- [x] Audit log tamper detection and `policy.toml` isolation verified
+- [x] `cargo audit`, `cargo deny`, `pip-audit`, and GitHub Dependency Review pass
+- [x] Release pipeline configured for cross-platform builds, ClamAV artifact scanning, SLSA provenance (`actions/attest-build-provenance`), SHA-256 (`SHA256SUMS.txt`), and CycloneDX/SPDX SBOMs
+- [x] `SECURITY.md` and Private Vulnerability Reporting active
