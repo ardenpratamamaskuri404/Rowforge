@@ -4,12 +4,12 @@
 
 | Layer | Technology | Responsibility |
 |-------|------------|----------------|
-| **Core Engine** | Rust (`rf-core`) | Lexer, grammar parser, schema/column matcher, whitelist validator, planner, Polars executor |
+| **Core Engine** | Rust (`rf-core`) | Lexer, grammar parser, schema/column matcher, whitelist validator, planner, Arrow executor |
 | **Safe I/O** | Rust (`rf-io`) | Hardened reading (`.xlsx`, `.csv`, `.tsv`, `.parquet`) and atomic/sanitized writing |
 | **Security** | Rust (`rf-security`) | `policy.toml` enforcement, hash-chained audit log, masking, watermarks, encryption, `.rfr` signing |
 | **FFI Bindings** | Rust (`rf-py` via `PyO3` + `maturin`) | Exposes the safe Rust API to Python as module `rowforge_core` |
 | **Interface** | Python (`rowforge`) | CLI (`Typer`), Desktop GUI (`PySide6`), preview rendering, recipe management |
-| **Data Execution** | Rust (`polars` crate) | Lazy and streaming execution for large datasets |
+| **Data Execution** | Rust (`arrow-rs` + `parquet`) | Zero-network columnar and streaming execution for large datasets |
 
 **Rationale**: Rust provides memory safety and high throughput for parsing untrusted input files and commands. Python acts strictly as a thin presentation shell and never reads or writes raw data files directly.
 
@@ -24,7 +24,7 @@ User Command (EN or ID)
    -> [Rust]   Policy Check (role permissions, row limits, masking rules)
    -> [Rust]   Planner -> Execution Plan (ordered steps)
    -> [Python] Preview & Confirmation ("I understand: ..." + <= 20 masked rows)
-   -> [Rust]   Executor (Polars lazy / streaming)
+   -> [Rust]   Executor (Apache Arrow streaming `RecordBatch`es)
    -> [Rust]   Writer (atomic write, formula sanitization, optional watermark/encryption)
    -> [Rust]   Audit Log (SHA-256 hash-chained entry)
 ```
@@ -46,7 +46,7 @@ crates/
 │   ├── schema.rs       # Column metadata, types, tiered + fuzzy column matching
 │   ├── validator.rs    # Whitelist operations, type checks, ambiguity rejection
 │   ├── planner.rs      # AST -> validated execution plan & human explanation
-│   ├── executor.rs     # Polars lazy/streaming pipeline execution
+│   ├── executor.rs     # Apache Arrow streaming pipeline execution
 │   └── errors.rs       # User-friendly localized error types
 ├── rf-io/
 │   ├── read.rs         # Safe CSV/TSV/Parquet/XLSX (calamine) + zip-bomb checks

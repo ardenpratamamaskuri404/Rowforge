@@ -1,0 +1,531 @@
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+use arrow_array::{Array, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch};
+use arrow_cast::display::array_value_to_string;
+use arrow_schema::DataType;
+use jiff::{civil::Date, Span, Timestamp};
+use parquet::arrow::ArrowWriter;
+use parquet::file::properties::WriterProperties;
+use rf_security::{PathGuard, Policy};
+use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet};
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::errors::IoError;
+use crate::inspect::FileFormat;
+use crate::quality::sanitize_formula_cell;
+use crate::read::LoadedTable;
+
+const EXCEL_MAX_DATA_ROWS_PER_SHEET: usize = 1_048_575; // 1 header + 1,048,575 data = 1,048,576 Excel limit
+const UNIX_EPOCH_DATE: Date = Date::constant(1970, 1, 1);
+
+/// Execution metadata written to the `"Process Notes"` summary sheet in `.xlsx` outputs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessNotes {
+    pub command: String,
+    pub input_files: Vec<String>,
+    pub rows_in: u64,
+    pub rows_out: u64,
+    pub duration_ms: u64,
+    pub timestamp_utc: String,
+}
+
+impl ProcessNotes {
+    #[must_use]
+    pub fn new(
+        command: impl Into<String>,
+        input_files: Vec<String>,
+        rows_in: u64,
+        rows_out: u64,
+    ) -> Self {
+        Self {
+            command: command.into(),
+            input_files,
+            rows_in,
+            rows_out,
+            duration_ms: 0,
+            timestamp_utc: Timestamp::now().to_string(),
+        }
+    }
+}
+
+/// Summary returned after an atomic write succeeds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteSummary {
+    pub output_path: PathBuf,
+    pub format: String,
+    pub rows_written: u64,
+    pub sheets_written: usize,
+    pub sanitized_cells: u64,
+}
+
+/// Atomically writes a `LoadedTable` to CSV, TSV, XLSX, or Parquet inside `output_dir`.
+///
+/// Enforces:
+/// - `PathGuard::validate_write_path` (confinement inside `output_dir`, no symlinks/UNC/device names)
+/// - Role export permissions (`can_export` & `max_export_rows`) and `limits.max_output_rows`
+/// - Spreadsheet formula injection sanitization (`'=` etc.) on CSV/TSV/XLSX string cells and headers
+/// - Atomic temp-file write + rename (aborted/failed writes leave zero partial output files)
+pub fn write_table(
+    table: &LoadedTable,
+    output_path: &Path,
+    policy: &Policy,
+    guard: &PathGuard,
+    notes: &ProcessNotes,
+) -> Result<WriteSummary, IoError> {
+    let canonical_out = guard.validate_write_path(output_path)?;
+    let format = FileFormat::from_path(&canonical_out)?;
+
+    let allowed = policy.files.allowed_write.iter().any(|item| {
+        item.trim_start_matches('.')
+            .eq_ignore_ascii_case(format.as_str())
+    });
+    if !allowed {
+        return Err(IoError::UnsupportedFormat(format!(
+            "format '{}' is not enabled in policy.files.allowed_write",
+            format.as_str()
+        )));
+    }
+
+    let perms = policy.active_permissions();
+    if !perms.can_export {
+        return Err(IoError::ExportDenied(format!(
+            "active role '{}' is not permitted to export files",
+            policy.roles.active_role.as_str()
+        )));
+    }
+
+    let rows_out = table.total_rows();
+    if rows_out > perms.max_export_rows {
+        return Err(IoError::ExportDenied(format!(
+            "output row count ({rows_out}) exceeds role '{}' max_export_rows ({})",
+            policy.roles.active_role.as_str(),
+            perms.max_export_rows
+        )));
+    }
+    if rows_out > policy.limits.max_output_rows {
+        return Err(IoError::RowLimitExceeded {
+            actual_rows: rows_out,
+            max_rows: policy.limits.max_output_rows,
+        });
+    }
+
+    match format {
+        FileFormat::Csv => write_delimited_atomic(table, &canonical_out, b',', FileFormat::Csv),
+        FileFormat::Tsv => write_delimited_atomic(table, &canonical_out, b'\t', FileFormat::Tsv),
+        FileFormat::Xlsx => write_xlsx_atomic(table, &canonical_out, notes),
+        FileFormat::Parquet => write_parquet_atomic(table, &canonical_out),
+    }
+}
+
+fn write_delimited_atomic(
+    table: &LoadedTable,
+    canonical_out: &Path,
+    delimiter: u8,
+    format: FileFormat,
+) -> Result<WriteSummary, IoError> {
+    let parent = canonical_out.parent().ok_or_else(|| {
+        IoError::InvalidInput("output path must have a parent directory".to_owned())
+    })?;
+    let temp = NamedTempFile::new_in(parent)?;
+    let mut sanitized_cells: u64 = 0;
+
+    {
+        let writer_io = BufWriter::new(temp.as_file());
+        let mut csv_writer = csv::WriterBuilder::new()
+            .delimiter(delimiter)
+            .from_writer(writer_io);
+
+        let sanitized_headers: Vec<String> = table
+            .headers
+            .iter()
+            .map(|h| {
+                let s = sanitize_formula_cell(h);
+                if s != *h {
+                    sanitized_cells += 1;
+                }
+                s
+            })
+            .collect();
+        csv_writer
+            .write_record(&sanitized_headers)
+            .map_err(|e| IoError::Csv(e.to_string()))?;
+
+        for batch in &table.batches {
+            for row_idx in 0..batch.num_rows() {
+                let mut record = Vec::with_capacity(batch.num_columns());
+                for col_idx in 0..batch.num_columns() {
+                    let col = batch.column(col_idx);
+                    if col.is_null(row_idx) {
+                        record.push(String::new());
+                    } else {
+                        let raw = array_value_to_string(col.as_ref(), row_idx)
+                            .map_err(|e| IoError::Arrow(e.to_string()))?;
+                        let safe = sanitize_formula_cell(&raw);
+                        if safe != raw {
+                            sanitized_cells += 1;
+                        }
+                        record.push(safe);
+                    }
+                }
+                csv_writer
+                    .write_record(&record)
+                    .map_err(|e| IoError::Csv(e.to_string()))?;
+            }
+        }
+        csv_writer
+            .flush()
+            .map_err(|e| IoError::Csv(e.to_string()))?;
+    }
+
+    temp.persist(canonical_out)
+        .map_err(|e| IoError::Io(e.error))?;
+
+    Ok(WriteSummary {
+        output_path: canonical_out.to_path_buf(),
+        format: format.as_str().to_owned(),
+        rows_written: table.total_rows(),
+        sheets_written: 0,
+        sanitized_cells,
+    })
+}
+
+fn write_parquet_atomic(
+    table: &LoadedTable,
+    canonical_out: &Path,
+) -> Result<WriteSummary, IoError> {
+    let parent = canonical_out.parent().ok_or_else(|| {
+        IoError::InvalidInput("output path must have a parent directory".to_owned())
+    })?;
+    let temp = NamedTempFile::new_in(parent)?;
+
+    {
+        let file_clone = temp.as_file().try_clone()?;
+        let props = WriterProperties::builder().build();
+        let mut writer = ArrowWriter::try_new(file_clone, table.schema.clone(), Some(props))
+            .map_err(|e| IoError::Parquet(e.to_string()))?;
+
+        for batch in &table.batches {
+            writer
+                .write(batch)
+                .map_err(|e| IoError::Parquet(e.to_string()))?;
+        }
+        writer
+            .close()
+            .map_err(|e| IoError::Parquet(e.to_string()))?;
+    }
+
+    temp.persist(canonical_out)
+        .map_err(|e| IoError::Io(e.error))?;
+
+    Ok(WriteSummary {
+        output_path: canonical_out.to_path_buf(),
+        format: FileFormat::Parquet.as_str().to_owned(),
+        rows_written: table.total_rows(),
+        sheets_written: 0,
+        sanitized_cells: 0,
+    })
+}
+
+fn write_xlsx_atomic(
+    table: &LoadedTable,
+    canonical_out: &Path,
+    notes: &ProcessNotes,
+) -> Result<WriteSummary, IoError> {
+    let parent = canonical_out.parent().ok_or_else(|| {
+        IoError::InvalidInput("output path must have a parent directory".to_owned())
+    })?;
+    let temp = NamedTempFile::new_in(parent)?;
+    let temp_path = temp.into_temp_path();
+
+    let mut workbook = Workbook::new();
+    let header_fmt = Format::new().set_bold();
+    let date_fmt = Format::new().set_num_format("yyyy-mm-dd");
+    let int_fmt = Format::new().set_num_format("#,##0");
+    let float_fmt = Format::new().set_num_format("#,##0.##");
+
+    let mut sanitized_cells: u64 = 0;
+    let num_cols = table.headers.len();
+
+    let mut sheet_index: usize = 1;
+    let mut sheet_row_idx: u32 = 1; // row 0 is header
+    let mut col_widths: Vec<f64> = vec![10.0; num_cols];
+
+    let mut worksheet = workbook.add_worksheet();
+    worksheet
+        .set_name("Data")
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sanitized_cells += init_sheet_headers(worksheet, &table.headers, &header_fmt, &mut col_widths)?;
+
+    for batch in &table.batches {
+        for r in 0..batch.num_rows() {
+            if sheet_row_idx as usize > EXCEL_MAX_DATA_ROWS_PER_SHEET {
+                finalize_sheet(worksheet, sheet_row_idx - 1, &col_widths)?;
+                sheet_index += 1;
+                worksheet = workbook.add_worksheet();
+                worksheet
+                    .set_name(format!("Data_{sheet_index}"))
+                    .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                col_widths.fill(10.0);
+                sanitized_cells +=
+                    init_sheet_headers(worksheet, &table.headers, &header_fmt, &mut col_widths)?;
+                sheet_row_idx = 1;
+            }
+
+            sanitized_cells += write_batch_row_to_xlsx(
+                worksheet,
+                batch,
+                r,
+                sheet_row_idx,
+                &date_fmt,
+                &int_fmt,
+                &float_fmt,
+                &mut col_widths,
+            )?;
+            sheet_row_idx += 1;
+        }
+    }
+
+    let last_data_row = sheet_row_idx.saturating_sub(1);
+    finalize_sheet(worksheet, last_data_row, &col_widths)?;
+
+    write_process_notes_sheet(&mut workbook, notes, sanitized_cells, &header_fmt)?;
+
+    workbook
+        .save(&temp_path)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    // Verify written file can be opened back cleanly before promoting into final output path.
+    let _ = File::open(&temp_path)?;
+    temp_path
+        .persist(canonical_out)
+        .map_err(|e| IoError::Io(e.error))?;
+
+    Ok(WriteSummary {
+        output_path: canonical_out.to_path_buf(),
+        format: FileFormat::Xlsx.as_str().to_owned(),
+        rows_written: table.total_rows(),
+        sheets_written: sheet_index,
+        sanitized_cells,
+    })
+}
+
+fn init_sheet_headers(
+    worksheet: &mut Worksheet,
+    headers: &[String],
+    header_fmt: &Format,
+    col_widths: &mut [f64],
+) -> Result<u64, IoError> {
+    let mut sanitized = 0u64;
+    worksheet
+        .set_freeze_panes(1, 0)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    for (c, h) in headers.iter().enumerate() {
+        let safe = sanitize_formula_cell(h);
+        if safe != *h {
+            sanitized += 1;
+        }
+        let col_u16 = u16::try_from(c).map_err(|_| IoError::ColumnLimitExceeded {
+            actual_cols: headers.len(),
+            max_cols: usize::from(u16::MAX),
+        })?;
+        worksheet
+            .write_string_with_format(0, col_u16, &safe, header_fmt)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        let width = (safe.chars().count() as f64 + 4.0).clamp(10.0, 50.0);
+        if width > col_widths[c] {
+            col_widths[c] = width;
+        }
+    }
+    Ok(sanitized)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_batch_row_to_xlsx(
+    worksheet: &mut Worksheet,
+    batch: &RecordBatch,
+    batch_row: usize,
+    sheet_row: u32,
+    date_fmt: &Format,
+    int_fmt: &Format,
+    float_fmt: &Format,
+    col_widths: &mut [f64],
+) -> Result<u64, IoError> {
+    let mut sanitized = 0u64;
+
+    for (c, col_width) in col_widths.iter_mut().enumerate().take(batch.num_columns()) {
+        let col = batch.column(c);
+        if col.is_null(batch_row) {
+            continue;
+        }
+        let col_u16 = u16::try_from(c).map_err(|_| IoError::ColumnLimitExceeded {
+            actual_cols: batch.num_columns(),
+            max_cols: usize::from(u16::MAX),
+        })?;
+
+        let rendered_len: usize = match col.data_type() {
+            DataType::Int64 => {
+                if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
+                    let v = arr.value(batch_row);
+                    worksheet
+                        .write_number_with_format(sheet_row, col_u16, v as f64, int_fmt)
+                        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                    v.to_string().len()
+                } else {
+                    0
+                }
+            }
+            DataType::Float64 => {
+                if let Some(arr) = col.as_any().downcast_ref::<Float64Array>() {
+                    let v = arr.value(batch_row);
+                    worksheet
+                        .write_number_with_format(sheet_row, col_u16, v, float_fmt)
+                        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                    v.to_string().len()
+                } else {
+                    0
+                }
+            }
+            DataType::Boolean => {
+                if let Some(arr) = col.as_any().downcast_ref::<BooleanArray>() {
+                    let v = arr.value(batch_row);
+                    worksheet
+                        .write_boolean(sheet_row, col_u16, v)
+                        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                    if v {
+                        4
+                    } else {
+                        5
+                    }
+                } else {
+                    0
+                }
+            }
+            DataType::Date32 => {
+                if let Some(arr) = col.as_any().downcast_ref::<Date32Array>() {
+                    let days = arr.value(batch_row);
+                    if let Ok(date) = UNIX_EPOCH_DATE.checked_add(Span::new().days(i64::from(days)))
+                    {
+                        if let Ok(excel_dt) = ExcelDateTime::from_ymd(
+                            date.year() as u16,
+                            date.month() as u8,
+                            date.day() as u8,
+                        ) {
+                            worksheet
+                                .write_datetime_with_format(sheet_row, col_u16, &excel_dt, date_fmt)
+                                .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                        } else {
+                            worksheet
+                                .write_string(sheet_row, col_u16, date.to_string())
+                                .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                        }
+                    }
+                    10
+                } else {
+                    0
+                }
+            }
+            _ => {
+                let raw = array_value_to_string(col.as_ref(), batch_row)
+                    .map_err(|e| IoError::Arrow(e.to_string()))?;
+                let safe = sanitize_formula_cell(&raw);
+                if safe != raw {
+                    sanitized += 1;
+                }
+                let len = safe.chars().count();
+                worksheet
+                    .write_string(sheet_row, col_u16, &safe)
+                    .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                len
+            }
+        };
+
+        let width = (rendered_len as f64 + 3.0).clamp(10.0, 50.0);
+        if width > *col_width {
+            *col_width = width;
+        }
+    }
+
+    Ok(sanitized)
+}
+
+fn finalize_sheet(
+    worksheet: &mut Worksheet,
+    last_row: u32,
+    col_widths: &[f64],
+) -> Result<(), IoError> {
+    if !col_widths.is_empty() {
+        let last_col =
+            u16::try_from(col_widths.len() - 1).map_err(|_| IoError::ColumnLimitExceeded {
+                actual_cols: col_widths.len(),
+                max_cols: usize::from(u16::MAX),
+            })?;
+        worksheet
+            .autofilter(0, 0, last_row, last_col)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        for (idx, width) in col_widths.iter().enumerate() {
+            let col_u16 = u16::try_from(idx).map_err(|_| IoError::ColumnLimitExceeded {
+                actual_cols: col_widths.len(),
+                max_cols: usize::from(u16::MAX),
+            })?;
+            worksheet
+                .set_column_width(col_u16, *width)
+                .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_process_notes_sheet(
+    workbook: &mut Workbook,
+    notes: &ProcessNotes,
+    sanitized_cells: u64,
+    header_fmt: &Format,
+) -> Result<(), IoError> {
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("Process Notes")
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    sheet
+        .write_string_with_format(0, 0, "Field", header_fmt)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet
+        .write_string_with_format(0, 1, "Value", header_fmt)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    let entries = [
+        ("Command", sanitize_formula_cell(&notes.command)),
+        (
+            "Input Files",
+            sanitize_formula_cell(&notes.input_files.join(", ")),
+        ),
+        ("Rows In", notes.rows_in.to_string()),
+        ("Rows Out", notes.rows_out.to_string()),
+        ("Duration (ms)", notes.duration_ms.to_string()),
+        ("Timestamp (UTC)", notes.timestamp_utc.clone()),
+        ("Sanitized Formula Cells", sanitized_cells.to_string()),
+    ];
+
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        let row = (idx + 1) as u32;
+        sheet
+            .write_string(row, 0, *k)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        sheet
+            .write_string(row, 1, v)
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    }
+
+    sheet
+        .set_column_width(0, 26.0)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+    sheet
+        .set_column_width(1, 60.0)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    Ok(())
+}

@@ -9,7 +9,7 @@ Rowforge is a **local-first desktop & CLI application** (no web server or cloud 
 | Layer | Framework / Runtime | Purpose |
 |-------|---------------------|---------|
 | **Core Engine & I/O** | **Rust** (stable toolchain, 2021/2024 edition) | Memory-safe data engine, command parser, sandbox, cryptography |
-| **DataFrame Engine** | **Polars** (Rust crate `polars` with `lazy` + `streaming`) | Fast columnar filtering, sorting, joins, deduplication, aggregations |
+| **DataFrame / Columnar Engine** | **Apache Arrow (`arrow-rs`) + `parquet`** | Streaming columnar filtering, sorting, joins, aggregations with zero networking crates |
 | **FFI Bridge** | **PyO3** + **Maturin** | Compiles Rust crates into native Python extension module `rowforge_core` |
 | **CLI Framework** | **Typer** (+ `Rich`) | Clean CLI (`run`, `dry-run`, `validate`, `recipe`, `audit`) |
 | **Desktop GUI Framework** | **PySide6** (Qt 6 for Python) | Cross-platform native desktop GUI (`QMainWindow`, virtual tables, QSS theming) |
@@ -18,12 +18,12 @@ Rowforge is a **local-first desktop & CLI application** (no web server or cloud 
 
 ## 2. Rust Crates (`Cargo.toml`)
 
-> **Strict Security Rule**: Zero networking crates (`reqwest`, `hyper`, `ureq`, `tokio::net`, `std::net`, etc.) are permitted anywhere in the Rust dependency tree. Enforced by CI.
+> **Strict Security Rule**: Zero networking crates (`reqwest`, `hyper`, `ureq`, `tokio`, `mio`, `socket2`, `object_store`, etc.) are permitted anywhere in the Rust dependency tree. Enforced by CI (`cargo-deny` + `security.yml`). *(Rowforge uses Apache Arrow `arrow-rs` + `parquet` directly rather than `polars`, because `polars >= 0.46` transitively pulls `tokio`/`object_store`/`reqwest`.)*
 
 ### Engine & Parsing (`rf-core`)
 | Crate | Purpose |
 |-------|---------|
-| `polars` | Lazy/streaming DataFrame execution (CSV, TSV, Parquet, in-memory Arrow from XLSX) |
+| `arrow-array`, `arrow-schema`, `arrow-select`, `arrow-ord`, `arrow-cast` | Columnar `RecordBatch` execution (filtering, sorting, slicing, casting, joins, aggregations) |
 | `chumsky` *(or `pest`)* | Deterministic grammar parser for EN/ID command packs -> AST |
 | `strsim` | Fuzzy string similarity (Jaro-Winkler / Levenshtein) for column-name suggestions |
 | `jiff` | Regional date parsing, UTC timestamps, and normalization |
@@ -34,8 +34,10 @@ Rowforge is a **local-first desktop & CLI application** (no web server or cloud 
 | Crate | Purpose |
 |-------|---------|
 | `calamine` | Pure-Rust XLSX/ODS reader (reads values/text only; never executes VBA macros or formulas) |
+| `csv` | Streaming delimited CSV/TSV reader and formula-safe writer |
+| `parquet` | Streaming Apache Parquet reader and writer |
 | `rust_xlsxwriter` | Pure-Rust XLSX writer (frozen headers, column auto-fit, AutoFilter, hidden watermark sheets, formula-safe strings) |
-| `zip` | Pre-parse ZIP inspection to enforce decompression ratio caps (anti ZIP/XML bomb) |
+| `zip` | Pre-parse ZIP inspection to enforce decompression ratio caps and block disguised `vbaProject.bin` macros |
 
 ### Security, Policy & Audit (`rf-security`)
 | Crate | Purpose |

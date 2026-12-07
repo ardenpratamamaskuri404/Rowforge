@@ -2,9 +2,9 @@
 
 ## Large Dataset Ingestion
 
-- **CSV / TSV**: `polars` lazy scan and streaming engine; schema inferred from an initial sample and strictly validated across chunks.
-- **Parquet**: Native `polars` lazy scan with projection and predicate pushdown.
-- **XLSX**: Inspected for ZIP decompression ratio first, then read sheet-by-sheet via `calamine` into typed Arrow/Polars columns; formulas are read as cached values or literal text, never evaluated.
+- **CSV / TSV**: Streaming delimited ingestion (`csv` + `arrow-rs`) with per-row resource bounds and column profiling before building typed Arrow `RecordBatch`es.
+- **Parquet**: Native streaming `parquet` `RecordBatch` reader with bounded batch size (`65,536` rows).
+- **XLSX**: Inspected for ZIP decompression ratio, entry count, and disguised `vbaProject.bin` payloads first, then read sheet-by-sheet via `calamine` into typed Arrow `RecordBatch`es; formulas are read as cached values or literal text, never evaluated.
 - **Date Normalization**: Recognizes common regional and ISO formats (`31/12/2020`, `2020-12-31`, `31 Dec 2020`, `31 Des 2020`) and normalizes them into standard typed dates.
 - **Initial Quality Report**: Computes row count, column count, null counts per column, inferred types, mixed-type warnings, and exact duplicate counts.
 
