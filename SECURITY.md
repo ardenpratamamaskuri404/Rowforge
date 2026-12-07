@@ -28,15 +28,15 @@ We aim to acknowledge reports within **72 hours** and provide a status update or
 
 ## Security Guarantees and Scope
 
-Rowforge enforces layered, testable security controls:
+Rowforge enforces layered, testable security controls implemented across `rf-security`, `rf-io`, `rf-core`, and `rf-py`:
 
-1. **Zero Network Access**: The Rust core (`rf-core`, `rf-io`, `rf-security`) forbids networking crates, verified automatically in CI.
-2. **No Code Execution**: No `eval`, `exec`, `subprocess`, or shell execution. Commands compile strictly into a whitelisted AST. Excel input formulas are never evaluated as executable code.
-3. **Workspace Sandboxing**: All file paths are canonicalized and restricted to configured `input_dirs` and `output_dir` in `policy.toml` to prevent path traversal.
-4. **Input Hardening**: Macro-enabled workbooks (`.xlsm`, `.xlsb`, legacy `.xls`) are rejected by default. File size, row count, and ZIP/XML decompression ratios are bounded.
-5. **Output Formula Sanitization**: Cells starting with `=`, `+`, `-`, or `@` (or tab/CR prefixes) are neutralized to prevent spreadsheet formula injection.
-6. **Anti-Exfiltration & Auditability**: Role-based export limits, column masking, hidden tracking watermarks, optional result encryption (`age`), and tamper-evident hash-chained audit logs.
-7. **Memory Safety**: `#![forbid(unsafe_code)]` across all first-party Rust crates.
+1. **Zero Network Access & OS Sandboxing**: The Rust core (`rf-core`, `rf-io`, `rf-security`), `tests/fuzz`, and Python layers forbid networking crates/APIs (enforced in CI via `deny.toml` and pattern gates). Offline sandbox wrappers are provided under `scripts/sandbox/` for Linux (`bwrap`/`unshare`), macOS (`sandbox-exec` + `rowforge.sb`), and Windows (`rowforge-offline.ps1`).
+2. **No Dynamic Code Execution**: Zero `eval`, `exec`, `subprocess`, `pickle`, or shell execution. Commands compile strictly into a whitelisted AST; Excel input formulas are never evaluated as executable code.
+3. **Workspace Sandboxing & Signed Policy**: All file paths are canonicalized and confined to `input_dirs` and `output_dir` in `policy.toml` (rejecting symlinks, NTFS junctions, Windows UNC paths, and reserved device names). When `require_policy_signature = true`, `rf-security` verifies a detached Ed25519 `policy.toml.sig` before honoring roles or limits.
+4. **Input Hardening & Fuzzing**: Macro-enabled workbooks (`.xlsm`, `.xlsb`, `.xls`) are rejected by default. File size, row count, ZIP/XML decompression ratios, and cell sizes are bounded, with `cargo-fuzz` targets covering the command parser, CSV reader, and XLSX inspector (`tests/fuzz/`).
+5. **Output Formula Sanitization & Watermarking**: Cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with `'` on write. When `export.watermark = true`, `.xlsx` outputs include a hidden `_rf_watermark` tracking worksheet and workbook properties (`job_id`, `role`, `command_hash`).
+6. **Anti-Exfiltration, Encryption & Auditability**: RBAC roles (`viewer`, `operator`, `admin`), export row confirmation thresholds (`--confirm-large-export`), partial PII masking (`mask_columns`) across previews, unprivileged exports, and `-issues.csv`, optional X25519 `age` output encryption (`.age`), restrictive `0o600` file permissions on Unix logs/keys, and tamper-evident SHA-256 hash-chained `audit.log` files.
+7. **Memory Safety**: `#![forbid(unsafe_code)]` across all first-party Rust crates and fuzz harnesses.
 
 ## Out of Scope / Honest Limitations
 
