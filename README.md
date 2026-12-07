@@ -2,13 +2,15 @@
   <img src="assets/rowforge-banner.jpg" alt="Rowforge — Local-first data processing from plain commands" width="100%" />
 </p>
 
-# <img src="assets/rowforge-logo.jpg" alt="Rowforge Logo" width="34" align="absmiddle" /> Rowforge
+# <img src="assets/rowforge-logo.jpg" alt="Rowforge Logo" width="34" align="absmiddle" /> Rowforge `v1.0.0`
+
+> **Release `v1.0.0`** · **Zero-Network Rust Core (`#![forbid(unsafe_code)]`)** · **PySide6 Desktop GUI + Typer CLI** · **[Quickstart](docs/quickstart.md)** · **[Wiki](https://github.com/ardenpratamamaskuri404/Rowforge/wiki)** · **[Changelog](CHANGELOG.md)**
 
 **Describe the job. Get clean data. Entirely offline.**
 
 Local-first data processing from plain commands. Filter, split, clean, and merge huge Excel/CSV files, safely and offline.
 
-Rowforge is a deterministic, **non-AI** data workbench built with a **Rust** core (`polars`, `calamine`, `rust_xlsxwriter`) and a thin **Python** interface (`PyO3`, `Typer`, `PySide6`). Users type structured plain commands (available in both **English** and **Indonesian**), Rowforge parses them into a whitelisted AST, explains what it understood (`"I understand: ..."`), shows a masked 20-row preview, and writes **one clean output file** locally—with zero network access and tamper-evident audit logging.
+Rowforge is a deterministic, **non-AI** data workbench built with a **Rust** core (`Apache Arrow / arrow-rs`, `parquet`, `calamine`, `rust_xlsxwriter`) and a thin **Python** interface (`PyO3`, `Typer`, `PySide6`). Users type structured plain commands (available in both **English** and **Indonesian**), Rowforge parses them into a whitelisted AST, explains what it understood (`"I understand: ..."`), shows a masked 20-row preview, and writes **one clean output file** locally—with zero network access and tamper-evident audit logging.
 
 ---
 
@@ -48,6 +50,71 @@ gabung folder cabang/ jadi satu, lalu ringkas total penjualan per bulan simpan k
 
 ---
 
+## Before & After Example
+
+Given a messy HR CSV (`staff.csv`) with duplicate rows, mixed regional dates, and an Excel formula payload:
+
+**Before (`input/staff.csv`):**
+```csv
+id,name,nik,status,join_date,notes
+1,  Budi ,32010101010001,active,15/03/2021,=HYPERLINK("http://evil")
+1,  Budi ,32010101010001,active,15/03/2021,=HYPERLINK("http://evil")
+2,  Siti ,32010101010002,inactive,2022-07-04,ok
+```
+
+**Command:**
+```text
+remove duplicates by id, clean trim name, clean normalize date join_date from "staff.csv" save to "clean_staff.csv"
+```
+
+**Preview (always masked on `nik`):**
+```text
+1 | Budi | 3201**** | active   | 2021-03-15 | '=HYPERLINK("http://evil")
+2 | Siti | 3201**** | inactive | 2022-07-04 | ok
+```
+
+**After (`output/clean_staff.csv`):**
+- Duplicate rows removed deterministically, whitespace trimmed, dates standardized to ISO-8601 (`2021-03-15`, `2022-07-04`), and formula cells neutralized (`'=HYPERLINK(...)`)—with a verifiable hash-chained entry appended to `audit.log`.
+
+---
+
+## Quickstart & Installation
+
+See the **[1-Page Non-Technical Quickstart Guide](docs/quickstart.md)**, **[Project Wiki](https://github.com/ardenpratamamaskuri404/Rowforge/wiki)**, and **[CHANGELOG](CHANGELOG.md)**.
+
+### Option A: Download Prebuilt Desktop App (Windows / macOS / Linux)
+1. Download the archive or wheel for your OS from **[GitHub Releases (`v1.0.0`)](https://github.com/ardenpratamamaskuri404/Rowforge/releases/tag/v1.0.0)**.
+2. Verify integrity using the published checksums & SBOM:
+   ```bash
+   sha256sum -c SHA256SUMS.txt
+   ```
+3. Run the bundled desktop executable (or `rowforge gui` from terminal).
+
+### Option B: Build & Run from Source (Python 3.11+ & Rust Toolchain)
+```bash
+pip install ".[gui]"
+maturin develop --release --manifest-path crates/rf-py/Cargo.toml
+rowforge gui
+```
+
+### Signed Workflow Recipes & CLI
+```bash
+rowforge recipe keygen --algorithm ed25519
+rowforge validate 'from "staff.csv" where city = "Jakarta" save to "jkt.xlsx"' --policy policy.toml
+rowforge dry-run  'from "staff.csv" where city = "Jakarta" save to "jkt.xlsx"' --policy policy.toml
+rowforge recipe save monthly_jkt 'from "staff.csv" where city = "Jakarta" save to "jkt.xlsx"' monthly_jkt.rfr --policy policy.toml --key <secret_hex>
+rowforge recipe run monthly_jkt.rfr --policy policy.toml --key <public_hex> --audit-log audit.log
+rowforge audit verify audit.log
+```
+
+### Release Artifacts & Verification
+Every tagged release publishes:
+- Cross-platform wheels & standalone PyInstaller desktop bundles (**Linux**, **macOS**, **Windows**)
+- **CycloneDX v1.5** (`*.cdx.json`) & **SPDX v2.3** (`*.spdx.json`) Software Bills of Materials (SBOMs)
+- Combined **`SHA256SUMS.txt`** and GitHub **SLSA Build Provenance** attestations (`gh attestation verify`)
+
+---
+
 ## Architecture Overview
 
 ```text
@@ -58,7 +125,7 @@ User Command (EN / ID)
    -> [Rust]   Policy Check (roles, row limits, masking rules)
    -> [Rust]   Planner -> Execution Plan
    -> Preview + User Confirmation ("I understand: ..." + up to 20 masked rows)
-   -> [Rust]   Executor (Polars lazy / streaming)
+   -> [Rust]   Executor (Apache Arrow streaming RecordBatches)
    -> [Rust]   Atomic Writer (1 clean file + formula sanitization + optional watermark/encryption)
    -> [Rust]   Hash-Chained Audit Log
 ```
