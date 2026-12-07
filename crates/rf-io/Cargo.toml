@@ -22,7 +22,7 @@ csv = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 parquet = { workspace = true }
-rf-security = { path = "../rf-security", version = "0.1.0" }
+rf-security = { path = "../rf-security", version = "1.0.0" }
 rust_xlsxwriter = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
