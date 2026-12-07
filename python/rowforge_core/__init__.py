@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
-from .rowforge_core import core_version, validate_policy_file, verify_audit_log
+from .rowforge_core import (
+    convert_data_file,
+    core_version,
+    inspect_data_file,
+    validate_policy_file,
+    verify_audit_log,
+)
 
-__all__ = ["core_version", "validate_policy_file", "verify_audit_log"]
+__all__ = [
+    "convert_data_file",
+    "core_version",
+    "inspect_data_file",
+    "validate_policy_file",
+    "verify_audit_log",
+]
