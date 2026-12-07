@@ -116,11 +116,15 @@ impl Policy {
         Ok(policy)
     }
 
-    /// Loads and validates `policy.toml` from disk, verifying it is not inside workspace data dirs.
+    /// Loads and validates `policy.toml` from disk, verifying outside-workspace rules and
+    /// detached Ed25519 signature when `require_policy_signature = true`.
     pub fn load_from_file(path: &Path) -> Result<Self, SecurityError> {
         let raw = std::fs::read_to_string(path)?;
         let policy = Self::from_toml_str(&raw)?;
         policy.ensure_policy_outside_data_dirs(path)?;
+        if policy.roles.require_policy_signature {
+            crate::crypto::verify_policy_signature_file(path, &raw)?;
+        }
         Ok(policy)
     }
 
@@ -310,5 +314,33 @@ mod tests {
             .ensure_policy_outside_data_dirs(Path::new("./data/policy.toml"))
             .unwrap_err();
         assert!(matches!(err, SecurityError::PolicyInvalid(_)));
+    }
+
+    #[test]
+    fn signed_policy_requires_valid_ed25519_signature() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kp = crate::crypto::generate_ed25519_keypair();
+        let policy_path = tmp.path().join("policy.toml");
+        let sig_path = tmp.path().join("policy.toml.sig");
+        let pub_path = tmp.path().join("policy.pub");
+
+        let signed_toml = EXAMPLE_POLICY.replace(
+            "require_policy_signature = false",
+            "require_policy_signature = true",
+        );
+        let sig =
+            crate::crypto::sign_bytes_ed25519(&kp.secret_hex, signed_toml.as_bytes()).unwrap();
+        std::fs::write(&policy_path, &signed_toml).unwrap();
+        std::fs::write(&sig_path, sig).unwrap();
+        std::fs::write(&pub_path, &kp.public_hex).unwrap();
+
+        let loaded = Policy::load_from_file(&policy_path).unwrap();
+        assert!(loaded.roles.require_policy_signature);
+
+        // Tampering active_role must fail verification loudly
+        let tampered = signed_toml.replace("active_role = \"operator\"", "active_role = \"admin\"");
+        std::fs::write(&policy_path, tampered).unwrap();
+        let err = Policy::load_from_file(&policy_path).unwrap_err();
+        assert!(matches!(err, SecurityError::SignatureInvalid(_)));
     }
 }
