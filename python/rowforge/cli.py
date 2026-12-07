@@ -15,6 +15,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from . import __version__
+
 app = typer.Typer(
     name="rowforge",
     help="Local-first, offline, deterministic data processing from plain commands.",
@@ -32,7 +34,7 @@ console = Console()
 def version() -> None:
     """Print Rowforge CLI and Rust core versions."""
     core_ver = rowforge_core.core_version()
-    console.print(f"rowforge 0.1.0 (rust core {core_ver})")
+    console.print(f"rowforge {__version__} (rust core {core_ver})")
 
 
 @app.command("validate-policy")
