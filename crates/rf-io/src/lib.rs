@@ -19,7 +19,9 @@ pub use quality::{
     QualityReport,
 };
 pub use read::{read_table, LoadedTable};
-pub use write::{write_table, ProcessNotes, WriteSummary};
+pub use write::{
+    write_multi_sheet_xlsx, write_split_folder, write_table, ProcessNotes, WriteSummary,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
