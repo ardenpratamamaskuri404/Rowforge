@@ -12,8 +12,18 @@ description = "Deterministic command engine, AST planner, and data execution cor
 workspace = true
 
 [dependencies]
+arrow-array = { workspace = true }
+arrow-cast = { workspace = true }
+arrow-ord = { workspace = true }
+arrow-schema = { workspace = true }
+arrow-select = { workspace = true }
+jiff = { workspace = true }
 rf-io = { path = "../rf-io", version = "0.1.0" }
 rf-security = { path = "../rf-security", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+strsim = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
