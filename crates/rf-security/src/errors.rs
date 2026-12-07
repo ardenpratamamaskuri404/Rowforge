@@ -21,6 +21,12 @@ pub enum SecurityError {
     #[error("audit log tampering detected at line {line}: {reason}")]
     AuditTampered { line: usize, reason: String },
 
+    #[error("cryptographic signature invalid or missing: {0}")]
+    SignatureInvalid(String),
+
+    #[error("encryption/decryption error: {0}")]
+    CryptoError(String),
+
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 }
