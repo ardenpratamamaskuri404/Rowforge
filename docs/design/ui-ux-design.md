@@ -191,7 +191,7 @@ Every interactive component defines states: `normal`, `hover`, `focus`, `active`
 
 ## 13. Performance UX & PySide6 Implementation Notes
 
-- Previews return in `< 1s` even on 500k+ row files using Polars lazy scan + `limit(20)`.
+- Previews return in `< 1s` on large datasets using Apache Arrow (`arrow-rs`) streaming scan + 20-row limit.
 - Heavy Rust work executes in `QThread` / `QRunnable` workers so the UI never freezes.
 - `QMainWindow` + `QSplitter` layout; QSS stylesheets generated from a single `tokens.json` source.
 - `CommandBox`: `QPlainTextEdit` + `QCompleter` + `QSyntaxHighlighter`.
