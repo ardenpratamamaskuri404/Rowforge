@@ -97,7 +97,18 @@ Use this if you have **Python 3.11+** and want `rowforge` + `rowforge gui` direc
 
 ---
 
-### Method 3: Build & Install from Source (Developers / Contributors)
+### Method 3: Offline Docker / OCI Package (GitHub Packages)
+
+Run the containerized Rowforge CLI cleanly with zero network access (`--network=none`):
+```bash
+docker pull ghcr.io/ardenpratamamaskuri404/rowforge:1.0.0
+docker run --rm --network=none -v "$PWD:/workspace" ghcr.io/ardenpratamamaskuri404/rowforge:1.0.0 \
+  run 'from "staff.csv" where city = "Jakarta" save to "jkt.xlsx"' --policy /workspace/policy.toml
+```
+
+---
+
+### Method 4: Build & Install from Source (Developers / Contributors)
 
 **Prerequisites:**
 - **Rust toolchain** (`1.88+` stable via `rustup`)
