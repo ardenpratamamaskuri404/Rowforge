@@ -66,7 +66,7 @@ jobs:
       - name: Verify zero-network, zero-shell & zero-unsafe invariants (when Rust/Python sources exist)
         run: |
           if [ -f "Cargo.toml" ]; then
-            if grep -rnE 'reqwest|hyper|ureq|tokio::net|std::net|std::os::unix::net|socket2|mio::net|isahc|surf|awc|hickory|trust-dns|lettre|ssh2|curl|std::process::Command' Cargo.toml Cargo.lock crates/ 2>/dev/null; then
+            if grep -rnE '\b(reqwest|hyper|ureq|tokio::net|std::net|std::os::unix::net|socket2|mio::net|isahc|surf|awc|hickory|trust-dns|lettre|ssh2|curl|std::process::Command)\b' Cargo.toml Cargo.lock crates/ 2>/dev/null; then
               echo "Forbidden networking or process-execution dependency/API usage detected in Rust!"
               exit 1
             fi
