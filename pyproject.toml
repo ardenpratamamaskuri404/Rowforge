@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "rowforge"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local-first data processing from plain commands. Filter, split, clean, and merge huge Excel/CSV files, safely and offline."
 readme = "README.md"
 requires-python = ">=3.11"
