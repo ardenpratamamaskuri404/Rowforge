@@ -127,7 +127,7 @@ Every command execution appends a JSON-line entry containing `timestamp_utc`, `r
 - **Zero-config workspace onboarding**: On first launch, Rowforge auto-creates `RowforgeWorkspace/{input,output,recipes}` with safe defaults—no manual TOML editing required for everyday users.
 - **One-click folder authorization (when permitted)**: Picking a file outside `input_dirs` in the GUI prompts cleanly to copy or authorize that folder rather than failing with a dead-end error.
 - **Smart confirmation**: Extra confirmation dialogs trigger only for high-risk actions (`> 100,000` rows, unmasking, overwriting an existing file); normal jobs run smoothly in 1 click after preview.
-- **Trusted signed binaries**: Official releases include code signing, SLSA build provenance, SBOMs, and CI malware scans so users do not encounter false-positive antivirus/SmartScreen blocks.
+- **Verified reproducible CI releases**: Official releases are built solely in ephemeral GitHub Actions runners with fail-closed ClamAV + Trivy scans, SLSA build provenance (`actions/attest-build-provenance`), SHA-256 checksums, and CycloneDX/SPDX SBOMs (`gh attestation verify` replaces commercial OS publisher certificates).
 
 ### 8. Code Hardening
 - Rust crates enforce `#![forbid(unsafe_code)]` and `cargo clippy -- -D warnings`.
@@ -135,7 +135,7 @@ Every command execution appends a JSON-line entry containing `timestamp_utc`, `r
 - Python layer uses strict type checking (`mypy`), linting (`ruff`), and forbids `pickle`.
 - Reproducible builds, SHA-pinned CI actions, signed releases, SHA-256 checksums, and SBOM generation.
 
-## Release Security Checklist (v1.0.0 Sign-Off)
+## Release Security Checklist (v1.0.1 Sign-Off)
 
 - [x] Zero networking crates or process-spawn APIs in `Cargo.lock` and CI dependency tree (`security.yml` + `cargo deny check`)
 - [x] Parser and reader fuzzing targets (`tests/fuzz/`) compile and in-crate fuzz corpus tests pass without crashes or panics
@@ -143,5 +143,5 @@ Every command execution appends a JSON-line entry containing `timestamp_utc`, `r
 - [x] `mask_columns` redaction verified across previews, `issues.csv`, error messages, and `audit.log`
 - [x] Audit log tamper detection and `policy.toml` isolation verified
 - [x] `cargo audit`, `cargo deny`, `pip-audit`, and GitHub Dependency Review pass
-- [x] Release pipeline configured for cross-platform builds, ClamAV artifact scanning, SLSA provenance (`actions/attest-build-provenance`), SHA-256 (`SHA256SUMS.txt`), and CycloneDX/SPDX SBOMs
+- [x] Release binaries and GHCR OCI container scanned fail-closed (ClamAV + Trivy `vuln,secret`) and published with SLSA provenance + `SHA256SUMS.txt` + CycloneDX/SPDX SBOMs
 - [x] `SECURITY.md` and Private Vulnerability Reporting active
