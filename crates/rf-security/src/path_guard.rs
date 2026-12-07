@@ -44,6 +44,36 @@ impl PathGuard {
         })
     }
 
+    #[must_use]
+    pub fn input_roots(&self) -> &[PathBuf] {
+        &self.input_roots
+    }
+
+    #[must_use]
+    pub fn output_root(&self) -> &Path {
+        &self.output_root
+    }
+
+    /// Resolves and verifies an existing external file selected via GUI picker before staging into `input_dirs`.
+    pub fn validate_external_import_file(
+        &self,
+        candidate: &Path,
+    ) -> Result<PathBuf, SecurityError> {
+        Self::reject_dangerous_raw_path(candidate, self.block_unc_paths)?;
+        if !self.allow_symlinks {
+            Self::reject_symlinks_along_path(candidate)?;
+        }
+        let canonical = std::fs::canonicalize(candidate)?;
+        Self::reject_dangerous_raw_path(&canonical, self.block_unc_paths)?;
+        if !canonical.is_file() {
+            return Err(SecurityError::PathViolation(format!(
+                "source '{}' is not a regular file",
+                candidate.display()
+            )));
+        }
+        Ok(canonical)
+    }
+
     /// Resolves and verifies an existing input path resides inside `input_dirs` without symlinks.
     pub fn validate_read_path(&self, candidate: &Path) -> Result<PathBuf, SecurityError> {
         Self::reject_dangerous_raw_path(candidate, self.block_unc_paths)?;

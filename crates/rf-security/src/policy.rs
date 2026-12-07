@@ -1,7 +1,9 @@
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 
 use crate::errors::SecurityError;
 use crate::path_guard::PathGuard;
@@ -26,6 +28,23 @@ impl Role {
             Self::Admin => "admin",
         }
     }
+}
+
+/// Mutable subset of policy fields editable by an admin via desktop Settings UI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PolicyUpdates {
+    pub input_dirs: Option<Vec<PathBuf>>,
+    pub output_dir: Option<PathBuf>,
+    pub recipe_dir: Option<PathBuf>,
+    pub mask_columns: Option<Vec<String>>,
+    pub allow_full_export: Option<bool>,
+    pub require_confirmation_over_rows: Option<u64>,
+    pub watermark: Option<bool>,
+    pub encryption_enabled: Option<bool>,
+    pub encryption_method: Option<String>,
+    pub recipient_key_file: Option<String>,
+    pub require_recipe_signature: Option<bool>,
+    pub signing_algorithm: Option<String>,
 }
 
 /// Complete `policy.toml` configuration structure.
@@ -126,6 +145,113 @@ impl Policy {
             crate::crypto::verify_policy_signature_file(path, &raw)?;
         }
         Ok(policy)
+    }
+
+    /// Builds a default workspace policy with safe defaults for first-launch provisioning.
+    pub fn default_for_workspace(
+        input_dir: PathBuf,
+        output_dir: PathBuf,
+        recipe_dir: PathBuf,
+    ) -> Result<Self, SecurityError> {
+        let mut policy = Self::from_toml_str(include_str!("../../../policy.example.toml"))?;
+        policy.workspace.input_dirs = vec![input_dir];
+        policy.workspace.output_dir = output_dir;
+        policy.workspace.recipe_dir = recipe_dir;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    /// Validates and atomically persists `policy.toml` outside input/output data dirs.
+    pub fn save_to_file(&self, path: &Path) -> Result<(), SecurityError> {
+        self.validate()?;
+        self.ensure_policy_outside_data_dirs(path)?;
+
+        let encoded = toml::to_string_pretty(self)
+            .map_err(|err| SecurityError::PolicyInvalid(format!("failed to encode TOML: {err}")))?;
+        let parent = path.parent().ok_or_else(|| {
+            SecurityError::PolicyInvalid("policy path must have a parent directory".to_owned())
+        })?;
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        tmp.write_all(encoded.as_bytes())?;
+        tmp.flush()?;
+        tmp.persist(path).map_err(|err| err.error)?;
+        crate::crypto::restrict_file_permissions(path)?;
+        Ok(())
+    }
+
+    /// Enforces `can_modify_policy`, applies validated updates, and persists atomically.
+    pub fn apply_updates_and_save(
+        &mut self,
+        path: &Path,
+        updates: PolicyUpdates,
+    ) -> Result<(), SecurityError> {
+        if !self.active_permissions().can_modify_policy {
+            return Err(SecurityError::PolicyInvalid(format!(
+                "modifying policy settings requires an admin role (active role: '{}')",
+                self.roles.active_role.as_str()
+            )));
+        }
+        if self.roles.require_policy_signature {
+            return Err(SecurityError::PolicyInvalid(
+                "policy is cryptographically locked (`require_policy_signature = true`); edit and re-sign externally"
+                    .to_owned(),
+            ));
+        }
+
+        if let Some(dirs) = updates.input_dirs {
+            for dir in &dirs {
+                PathGuard::normalize_lexical(dir)?;
+                std::fs::create_dir_all(dir)?;
+            }
+            self.workspace.input_dirs = dirs;
+        }
+        if let Some(out) = updates.output_dir {
+            PathGuard::normalize_lexical(&out)?;
+            std::fs::create_dir_all(&out)?;
+            self.workspace.output_dir = out;
+        }
+        if let Some(rec) = updates.recipe_dir {
+            PathGuard::normalize_lexical(&rec)?;
+            std::fs::create_dir_all(&rec)?;
+            self.workspace.recipe_dir = rec;
+        }
+        if let Some(cols) = updates.mask_columns {
+            self.export.mask_columns = cols
+                .into_iter()
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .collect();
+        }
+        if let Some(v) = updates.allow_full_export {
+            self.export.allow_full_export = v;
+        }
+        if let Some(v) = updates.require_confirmation_over_rows {
+            self.export.require_confirmation_over_rows = v;
+        }
+        if let Some(v) = updates.watermark {
+            self.export.watermark = v;
+        }
+        if let Some(v) = updates.encryption_enabled {
+            self.encryption.enabled = v;
+        }
+        if let Some(v) = updates.encryption_method {
+            self.encryption.method = v.trim().to_ascii_lowercase();
+        }
+        if let Some(v) = updates.recipient_key_file {
+            self.encryption.recipient_key_file = v.trim().to_owned();
+        }
+        if let Some(v) = updates.require_recipe_signature {
+            self.recipes.require_signature = v;
+        }
+        if let Some(v) = updates.signing_algorithm {
+            self.recipes.signing_algorithm = v.trim().to_ascii_lowercase();
+        }
+
+        self.save_to_file(path)
     }
 
     /// Returns permissions for the currently active role.

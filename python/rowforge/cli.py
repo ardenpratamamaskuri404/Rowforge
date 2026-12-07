@@ -691,5 +691,33 @@ def audit_verify(
     console.print(f"[green]Audit log intact.[/green] Verified {count} entries.")
 
 
+@app.command("gui")
+def gui(
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Workspace directory (auto-provisioned if new)."),
+    ] = None,
+    policy_path: Annotated[
+        Path | None,
+        typer.Option("--policy", "-p", help="Optional explicit path to policy.toml."),
+    ] = None,
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="UI/command language: 'en' or 'id'."),
+    ] = "en",
+) -> None:
+    """Launch the PySide6 desktop GUI."""
+    try:
+        from .gui import launch_gui
+    except ImportError as exc:
+        console.print(
+            "[red]PySide6 is not installed.[/red] "
+            "Install GUI extras with `pip install rowforge[gui]`."
+        )
+        raise typer.Exit(code=1) from exc
+
+    raise typer.Exit(code=launch_gui(workspace_dir=workspace, policy_path=policy_path, lang=lang))
+
+
 if __name__ == "__main__":
     app()
