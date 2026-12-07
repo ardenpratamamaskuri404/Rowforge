@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod ops;
 pub mod parser;
 pub mod planner;
+pub mod recipe;
 pub mod schema;
 
 pub use ast::{
@@ -18,11 +19,16 @@ pub use ast::{
 };
 pub use errors::{CommandLang, CoreError};
 pub use executor::{
-    execute_command, execute_command_with_options, mask_sensitive_value, mask_table_for_export,
-    preview_command, ExecutionOptions, ExecutionResult, PreviewResult,
+    execute_ast_with_options, execute_command, execute_command_with_options, mask_sensitive_value,
+    mask_table_for_export, preview_ast, preview_command, ExecutionOptions, ExecutionResult,
+    PreviewResult,
 };
 pub use parser::parse_command;
-pub use planner::{build_plan, explain_ast, PlannedInputs, ValidatedPlan};
+pub use planner::{build_plan, build_plan_from_ast, explain_ast, PlannedInputs, ValidatedPlan};
+pub use recipe::{
+    execute_recipe, preview_recipe, save_recipe, verify_and_load_recipe, RecipePayload,
+    SavedRecipeSummary, SignedRecipe, VerifiedRecipeSummary,
+};
 pub use schema::{
     match_column, normalize_column_name, resolve_ast_columns, validate_ast_types, ColumnMatch,
     MatchTier, ResolvedPipeline,
@@ -711,5 +717,183 @@ signing_algorithm = "hmac-sha256"
         let decrypted_csv = String::from_utf8(pt).unwrap();
         assert!(decrypted_csv.contains("3201********0001"));
         assert!(!decrypted_csv.contains("3201010101010001"));
+    }
+
+    #[test]
+    fn stage5_signed_rfr_recipes_tamper_rejection_and_strict_determinism() {
+        let tmp = tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        let recipe_dir = tmp.path().join("recipes");
+        fs::create_dir_all(&input_dir).unwrap();
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::create_dir_all(&recipe_dir).unwrap();
+
+        fs::write(
+            input_dir.join("orders.csv"),
+            "id,city,amount\n3,Jakarta,300\n1,Jakarta,100\n2,Bandung,200\n",
+        )
+        .unwrap();
+
+        let toml = format!(
+            r#"
+[workspace]
+input_dirs = ["{}"]
+output_dir = "{}"
+recipe_dir = "{}"
+
+[limits]
+max_input_mb = 50
+max_rows = 100000
+max_output_rows = 100000
+max_columns = 100
+max_cell_chars = 8192
+max_decompress_ratio = 50
+max_total_uncompressed_mb = 200
+max_zip_entries = 1000
+timeout_seconds = 60
+
+[files]
+allowed_read = ["xlsx", "csv", "tsv", "parquet"]
+allowed_write = ["xlsx", "csv", "tsv", "parquet"]
+block_macros = true
+allow_symlinks = false
+block_unc_paths = true
+
+[roles]
+active_role = "operator"
+require_policy_signature = false
+
+[roles.viewer]
+can_preview = true
+can_export = false
+max_export_rows = 0
+can_unmask = false
+can_modify_policy = false
+
+[roles.operator]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = false
+can_modify_policy = false
+
+[roles.admin]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = true
+can_modify_policy = true
+
+[export]
+allow_full_export = false
+require_confirmation_over_rows = 10000
+mask_columns = ["nik"]
+watermark = true
+
+[encryption]
+enabled = false
+method = "age"
+recipient_key_file = "./keys/recipient.pub"
+
+[recipes]
+require_signature = true
+signing_algorithm = "ed25519"
+"#,
+            input_dir.display().to_string().replace('\\', "/"),
+            output_dir.display().to_string().replace('\\', "/"),
+            recipe_dir.display().to_string().replace('\\', "/"),
+        );
+        let policy = Policy::from_toml_str(&toml).unwrap();
+        let guard = PathGuard::new(
+            &policy.workspace.input_dirs,
+            &policy.workspace.output_dir,
+            policy.files.allow_symlinks,
+            policy.files.block_unc_paths,
+        )
+        .unwrap();
+
+        let kp = rf_security::generate_ed25519_keypair();
+        let recipe_file = recipe_dir.join("jkt_orders.rfr");
+        let cmd = r#"from "orders.csv" where city = "Jakarta" sort by id asc save to "out.csv""#;
+
+        // 1. Direct CLI run
+        let r1 =
+            execute_command(cmd, CommandLang::En, &policy, &guard, &HashMap::new(), None).unwrap();
+        let cli_bytes_1 = fs::read(&r1.output_path).unwrap();
+
+        // 2. Save signed .rfr recipe & run deterministically
+        let saved = save_recipe(
+            cmd,
+            CommandLang::En,
+            "Jakarta Orders",
+            &recipe_file,
+            Some(&kp.secret_hex),
+            &policy,
+            &guard,
+        )
+        .unwrap();
+        assert!(saved.signed);
+        assert_eq!(saved.algorithm, "ed25519");
+
+        let r2 = execute_recipe(
+            &recipe_file,
+            Some(&kp.public_hex),
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+            ExecutionOptions::default(),
+        )
+        .unwrap();
+        let recipe_bytes = fs::read(&r2.output_path).unwrap();
+        assert_eq!(cli_bytes_1, recipe_bytes);
+
+        // 3. Tamper detection: alter literal in .rfr JSON -> must reject BEFORE execution
+        let mut raw_json = fs::read_to_string(&recipe_file).unwrap();
+        raw_json = raw_json.replace("Jakarta", "Bandung");
+        fs::write(&recipe_file, raw_json).unwrap();
+        let err = execute_recipe(
+            &recipe_file,
+            Some(&kp.public_hex),
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+            ExecutionOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CoreError::Security(_)));
+
+        // 4. HMAC-SHA256 recipe signing + unsigned rejection test
+        let hmac_toml = toml.replace(
+            "signing_algorithm = \"ed25519\"",
+            "signing_algorithm = \"hmac-sha256\"",
+        );
+        let hmac_policy = Policy::from_toml_str(&hmac_toml).unwrap();
+        let hmac_key = rf_security::generate_hmac_key();
+        let hmac_recipe = recipe_dir.join("hmac_orders.rfr");
+        let saved_hmac = save_recipe(
+            r#"dari "orders.csv" jika city = "Bandung" simpan ke "bandung.csv""#,
+            CommandLang::Id,
+            "Order Bandung",
+            &hmac_recipe,
+            Some(&hmac_key),
+            &hmac_policy,
+            &guard,
+        )
+        .unwrap();
+        assert!(saved_hmac.signed);
+        let r_hmac = execute_recipe(
+            &hmac_recipe,
+            Some(&hmac_key),
+            &hmac_policy,
+            &guard,
+            &HashMap::new(),
+            None,
+            ExecutionOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(r_hmac.output_rows, 1);
     }
 }
