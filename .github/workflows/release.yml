@@ -48,14 +48,18 @@ jobs:
           python -m venv .venv
           if [ -x ".venv/bin/pip" ]; then
             .venv/bin/python -m pip install --upgrade pip
-            .venv/bin/pip install ".[gui,dev]" "pyinstaller>=6.11,<7.0"
-            .venv/bin/maturin build --release --manifest-path crates/rf-py/Cargo.toml -o release-dist
-            .venv/bin/pip install --force-reinstall release-dist/*.whl
+            .venv/bin/pip install "maturin>=1.7,<2.0" "PySide6-Essentials>=6.8,<7.0" "pytest>=8.3,<10.0" "pytest-qt>=4.4,<5.0" "pip-audit>=2.7,<3.0" "pyinstaller>=6.11,<7.0"
+            .venv/bin/maturin build --release -i .venv/bin/python -o release-dist
+            WHL="$(ls release-dist/*.whl | head -n 1)"
+            .venv/bin/pip install --force-reinstall --no-deps "$WHL"
+            .venv/bin/pip install "$WHL"
           else
             .venv/Scripts/python.exe -m pip install --upgrade pip
-            .venv/Scripts/pip.exe install ".[gui,dev]" "pyinstaller>=6.11,<7.0"
-            .venv/Scripts/maturin.exe build --release --manifest-path crates/rf-py/Cargo.toml -o release-dist
-            .venv/Scripts/pip.exe install --force-reinstall release-dist/*.whl
+            .venv/Scripts/pip.exe install "maturin>=1.7,<2.0" "PySide6-Essentials>=6.8,<7.0" "pytest>=8.3,<10.0" "pytest-qt>=4.4,<5.0" "pip-audit>=2.7,<3.0" "pyinstaller>=6.11,<7.0"
+            .venv/Scripts/maturin.exe build --release -i .venv/Scripts/python.exe -o release-dist
+            WHL="$(ls release-dist/*.whl | head -n 1)"
+            .venv/Scripts/pip.exe install --force-reinstall --no-deps "$WHL"
+            .venv/Scripts/pip.exe install "$WHL"
           fi
         shell: bash
 
