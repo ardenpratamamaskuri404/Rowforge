@@ -1,39 +1,461 @@
 #![forbid(unsafe_code)]
 
-//! Core engine crate for Rowforge (lexer, parser, schema matcher, validator, planner, executor).
-//! Stage 0 provides workspace foundation types; Stage 2+ implements command parsing and execution.
+//! Deterministic command engine, AST planner, and Apache Arrow execution core for Rowforge.
 
-use thiserror::Error;
+pub mod ast;
+pub mod errors;
+pub mod executor;
+pub mod lexer;
+pub mod parser;
+pub mod planner;
+pub mod schema;
+
+pub use ast::{
+    ColumnPredicate, ColumnRename, CommandAst, CompareOp, FilterExpr, Literal, OutputSpec,
+    PipelineStep, SortKey, SourceSpec,
+};
+pub use errors::{CommandLang, CoreError};
+pub use executor::{
+    execute_command, mask_sensitive_value, preview_command, ExecutionResult, PreviewResult,
+};
+pub use parser::parse_command;
+pub use planner::{build_plan, explain_ast, ValidatedPlan};
+pub use schema::{
+    match_column, normalize_column_name, resolve_ast_columns, validate_ast_types, ColumnMatch,
+    MatchTier, ResolvedPipeline,
+};
 
 /// Crate semantic version matching workspace package version.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Supported command dictionary languages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandLang {
-    En,
-    Id,
-}
-
-/// Top-level errors emitted by the deterministic command engine.
-#[derive(Debug, Error)]
-pub enum CoreError {
-    #[error("security policy rejected operation: {0}")]
-    Security(#[from] rf_security::SecurityError),
-
-    #[error("I/O error: {0}")]
-    Io(#[from] rf_io::IoError),
-
-    #[error("operation not yet implemented in foundation stage: {0}")]
-    NotImplemented(&'static str),
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+
+    use rf_io::{ColumnQuality, InferredType, QualityReport};
+    use rf_security::{AuditLog, PathGuard, Policy, Role};
+    use tempfile::tempdir;
+
     use super::*;
+
+    fn test_policy(input_dir: &Path, output_dir: &Path, recipe_dir: &Path, role: Role) -> Policy {
+        let role_str = role.as_str();
+        let toml = format!(
+            r#"
+[workspace]
+input_dirs = ["{}"]
+output_dir = "{}"
+recipe_dir = "{}"
+
+[limits]
+max_input_mb = 50
+max_rows = 100000
+max_output_rows = 100000
+max_columns = 100
+max_cell_chars = 8192
+max_decompress_ratio = 50
+max_total_uncompressed_mb = 200
+max_zip_entries = 1000
+timeout_seconds = 60
+
+[files]
+allowed_read = ["xlsx", "csv", "tsv", "parquet"]
+allowed_write = ["xlsx", "csv", "tsv", "parquet"]
+block_macros = true
+allow_symlinks = false
+block_unc_paths = true
+
+[roles]
+active_role = "{role_str}"
+require_policy_signature = false
+
+[roles.viewer]
+can_preview = true
+can_export = false
+max_export_rows = 0
+can_unmask = false
+can_modify_policy = false
+
+[roles.operator]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = false
+can_modify_policy = false
+
+[roles.admin]
+can_preview = true
+can_export = true
+max_export_rows = 100000
+can_unmask = true
+can_modify_policy = true
+
+[export]
+allow_full_export = false
+require_confirmation_over_rows = 10000
+mask_columns = ["nik", "email", "phone"]
+watermark = true
+
+[encryption]
+enabled = false
+method = "age"
+recipient_key_file = "./keys/recipient.pub"
+
+[recipes]
+require_signature = false
+signing_algorithm = "hmac-sha256"
+"#,
+            input_dir.display().to_string().replace('\\', "/"),
+            output_dir.display().to_string().replace('\\', "/"),
+            recipe_dir.display().to_string().replace('\\', "/"),
+        );
+        Policy::from_toml_str(&toml).unwrap()
+    }
 
     #[test]
     fn engine_version_is_non_empty() {
         assert!(!ENGINE_VERSION.is_empty());
+    }
+
+    #[test]
+    fn table_driven_en_and_id_commands_parse_and_explain() {
+        let valid_cases = [
+            (
+                CommandLang::En,
+                r#"from "sales.csv" keep rows where status = "paid" and amount > 100 sort by amount desc save to "clean.xlsx""#,
+                "I understand: Read 'sales.csv'",
+            ),
+            (
+                CommandLang::En,
+                r#"load "orders.xlsx" filter (region = "East" or region = "West") and not status = "cancelled" keep columns order_id, region, amount save as "out.csv""#,
+                "keep rows where",
+            ),
+            (
+                CommandLang::En,
+                r#"from "people.csv" where join_date year 2020..2024 and email contains "@corp" and notes is not empty drop columns temp_id rename column amount to total_usd"#,
+                "year(join_date) in 2020..2024",
+            ),
+            (
+                CommandLang::En,
+                r#"from "items.csv" where price between 10 and 99.5 and tag in ["a", "b", "c"] and code starts with "RF" and sku ends with "-9" and memo is empty sort by price asc"#,
+                "price between 10 and 99.5",
+            ),
+            (
+                CommandLang::Id,
+                r#"dari "penjualan.csv" ambil baris jika status = "lunas" dan jumlah > 100 urutkan berdasarkan jumlah turun simpan ke "bersih.xlsx""#,
+                "Saya paham: Baca 'penjualan.csv'",
+            ),
+            (
+                CommandLang::Id,
+                r#"baca "data.xlsx" saring (kota = "Jakarta" atau kota = "Bandung") dan bukan status = "batal" simpan kolom id, kota, jumlah simpan sebagai "hasil.csv""#,
+                "ambil baris di mana",
+            ),
+            (
+                CommandLang::Id,
+                r#"dari "pegawai.csv" di mana tgl_masuk tahun 2020 sampai 2024 dan email mengandung "@kantor" dan catatan tidak kosong hapus kolom rahasia ubah nama kolom jumlah ke total_idr"#,
+                "tahun(tgl_masuk) pada 2020..2024",
+            ),
+            (
+                CommandLang::Id,
+                r#"dari "barang.csv" jika harga antara 10 dan 500 dan kategori dalam ["A", "B"] dan kode diawali "ID" dan sufiks diakhiri "01" dan catatan kosong urutkan menurut harga naik"#,
+                "harga antara 10 dan 500",
+            ),
+        ];
+
+        for (lang, cmd, expected_fragment) in valid_cases {
+            let parsed = parse_command(cmd, lang);
+            assert!(
+                parsed.is_ok(),
+                "expected valid parse for `{cmd}` ({lang:?}): {:?}",
+                parsed.err()
+            );
+            let ast = parsed.unwrap();
+            let explained = explain_ast(&ast);
+            assert!(
+                explained.contains(expected_fragment),
+                "explanation `{explained}` missing `{expected_fragment}`"
+            );
+        }
+    }
+
+    #[test]
+    fn table_driven_invalid_commands_return_localized_errors() {
+        let invalid_cases = [
+            (CommandLang::En, "", "empty"),
+            (CommandLang::Id, "   ", "kosong"),
+            (CommandLang::En, r#"filter status = "ok""#, "from"),
+            (CommandLang::Id, r#"saring status = "ok""#, "dari"),
+            (CommandLang::En, r#"from "a.csv" where"#, "expected"),
+            (
+                CommandLang::Id,
+                r#"dari "a.csv" jika status ="#,
+                "diharapkan",
+            ),
+            (
+                CommandLang::En,
+                "from \"a.csv\" where x = \"unterminated",
+                "quote",
+            ),
+            (
+                CommandLang::En,
+                "from \"a.csv\" where name = \"\u{202E}bad\"",
+                "BiDi",
+            ),
+        ];
+
+        for (lang, cmd, needle) in invalid_cases {
+            let res = parse_command(cmd, lang);
+            assert!(res.is_err(), "expected failure for `{cmd}`");
+            let err = res.unwrap_err();
+            let msg = err.to_string().to_lowercase();
+            assert!(
+                msg.contains(&needle.to_lowercase()),
+                "error `{err}` did not mention `{needle}`"
+            );
+        }
+    }
+
+    #[test]
+    fn three_tier_column_matching_never_guesses_fuzzy_silently() {
+        let headers = vec![
+            "customer_id".to_owned(),
+            "customer-id".to_owned(),
+            "total_amount".to_owned(),
+            "city".to_owned(),
+        ];
+        let empty_confirmed = HashMap::new();
+
+        // Exact match
+        assert!(matches!(
+            match_column("city", &headers, &empty_confirmed),
+            ColumnMatch::Resolved {
+                tier: MatchTier::Exact,
+                ..
+            }
+        ));
+
+        // Unique Tier 2 normalized match ("Total Amount" -> "total_amount")
+        assert_eq!(
+            match_column("Total Amount", &headers, &empty_confirmed),
+            ColumnMatch::Resolved {
+                typed: "Total Amount".to_owned(),
+                matched: "total_amount".to_owned(),
+                tier: MatchTier::Normalized,
+            }
+        );
+
+        // Tier 2 normalized tie ("customer id" matches both "customer_id" and "customer-id")
+        assert!(matches!(
+            match_column("customer id", &headers, &empty_confirmed),
+            ColumnMatch::NeedsConfirmation { candidates, .. } if candidates.len() == 2
+        ));
+
+        // Tier 3 fuzzy match ("total_amnt" -> NeedsConfirmation, never auto-selected)
+        assert!(matches!(
+            match_column("total_amnt", &headers, &empty_confirmed),
+            ColumnMatch::NeedsConfirmation { candidates, .. } if candidates.contains(&"total_amount".to_owned())
+        ));
+
+        // Explicit confirmation resolves it
+        let mut confirmed = HashMap::new();
+        confirmed.insert("total_amnt".to_owned(), "total_amount".to_owned());
+        assert_eq!(
+            match_column("total_amnt", &headers, &confirmed),
+            ColumnMatch::Resolved {
+                typed: "total_amnt".to_owned(),
+                matched: "total_amount".to_owned(),
+                tier: MatchTier::Confirmed,
+            }
+        );
+    }
+
+    #[test]
+    fn validate_ast_types_rejects_mismatched_literal() {
+        let quality = QualityReport {
+            row_count: 2,
+            column_count: 2,
+            duplicate_row_count: 0,
+            columns: vec![
+                ColumnQuality {
+                    name: "amount".to_owned(),
+                    inferred_type: InferredType::Integer,
+                    null_count: 0,
+                    non_null_count: 2,
+                    mixed_type_count: 0,
+                    formula_like_count: 0,
+                },
+                ColumnQuality {
+                    name: "active".to_owned(),
+                    inferred_type: InferredType::Boolean,
+                    null_count: 0,
+                    non_null_count: 2,
+                    mixed_type_count: 0,
+                    formula_like_count: 0,
+                },
+            ],
+            warnings: vec![],
+        };
+
+        let ast_bad_num = parse_command(
+            r#"from "a.csv" where amount > "not_a_number""#,
+            CommandLang::En,
+        )
+        .unwrap();
+        let err = validate_ast_types(&ast_bad_num, &quality).unwrap_err();
+        assert!(matches!(err, CoreError::TypeMismatch { .. }));
+
+        let ast_bad_bool =
+            parse_command(r#"dari "a.csv" jika active > 10"#, CommandLang::Id).unwrap();
+        let err2 = validate_ast_types(&ast_bad_bool, &quality).unwrap_err();
+        assert!(matches!(err2, CoreError::TypeMismatch { .. }));
+    }
+
+    #[test]
+    fn preview_masks_pii_and_limits_to_twenty_rows_and_executes_atomically() {
+        let tmp = tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        let recipe_dir = tmp.path().join("recipes");
+        let log_dir = tmp.path().join("logs");
+        fs::create_dir_all(&input_dir).unwrap();
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::create_dir_all(&recipe_dir).unwrap();
+        fs::create_dir_all(&log_dir).unwrap();
+
+        let mut csv_body = String::from("id,nik,email,city,amount,joined_at\n");
+        for i in 1..=25 {
+            let city = if i <= 22 { "Jakarta" } else { "Bandung" };
+            csv_body.push_str(&format!(
+                "{i},320101010101{:04},user{i}@example.com,{city},{},{}-05-10\n",
+                i,
+                i * 100,
+                if i % 2 == 0 { 2024 } else { 2019 }
+            ));
+        }
+        fs::write(input_dir.join("customers.csv"), csv_body).unwrap();
+
+        let policy = test_policy(&input_dir, &output_dir, &recipe_dir, Role::Operator);
+        let guard = PathGuard::new(
+            &policy.workspace.input_dirs,
+            &policy.workspace.output_dir,
+            policy.files.allow_symlinks,
+            policy.files.block_unc_paths,
+        )
+        .unwrap();
+
+        let cmd_preview = r#"from "customers.csv" where city = "Jakarta" sort by amount desc"#;
+        let preview = preview_command(
+            cmd_preview,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        assert!(preview.explanation.starts_with("I understand: "));
+        assert_eq!(preview.input_rows, 25);
+        assert_eq!(preview.matched_rows, 22);
+        assert_eq!(preview.preview_rows.len(), 20);
+        assert!(preview.masked_columns.contains(&"nik".to_owned()));
+        assert!(preview.masked_columns.contains(&"email".to_owned()));
+        // Highest amount in Jakarta is row 22 -> amount 2200
+        assert_eq!(preview.preview_rows[0][4], "2200");
+        assert_eq!(preview.preview_rows[0][1], "3201********0022");
+        assert_eq!(preview.preview_rows[0][2], "us***@example.com");
+
+        // End-to-end Indonesian command execution writing XLSX + audit.log
+        let audit_path = log_dir.join("audit.log");
+        let cmd_id = r#"dari "customers.csv" ambil baris jika city = "Jakarta" dan joined_at tahun 2020..2025 simpan kolom id, nik, city, amount urutkan menurut amount turun simpan ke "jakarta_2020.xlsx""#;
+        let exec = execute_command(
+            cmd_id,
+            CommandLang::Id,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            Some(&audit_path),
+        )
+        .unwrap();
+
+        assert!(exec.explanation.starts_with("Saya paham: "));
+        assert_eq!(exec.input_rows, 25);
+        assert_eq!(exec.output_rows, 11); // even rows in 2..=22 have year 2024
+        assert_eq!(exec.output_format, "xlsx");
+        assert!(Path::new(&exec.output_path).exists());
+
+        let verified = AuditLog::new(&audit_path).verify_chain().unwrap();
+        assert!(verified.valid);
+        assert_eq!(verified.entry_count, 1);
+
+        // Path traversal is always blocked
+        let evil = preview_command(
+            r#"from "../secret.csv" where amount > 0"#,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(evil, CoreError::Security(_)));
+
+        // Viewer cannot execute export
+        let viewer_policy = test_policy(&input_dir, &output_dir, &recipe_dir, Role::Viewer);
+        let denied = execute_command(
+            cmd_id,
+            CommandLang::Id,
+            &viewer_policy,
+            &guard,
+            &HashMap::new(),
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(denied, CoreError::Security(_)));
+    }
+
+    #[test]
+    fn fuzz_corpus_never_panics_on_malformed_or_random_inputs() {
+        let edge_inputs = [
+            "",
+            "   \t\r\n  ",
+            "\"unclosed",
+            "(((((((((((((((((((((((",
+            ")))))))))))))))))))))))",
+            "from \"x.csv\" where (((a = 1 and b = 2) or not c in [1,2,3])",
+            "dari \"x.csv\" jika a antara 1 dan 2 dan b tahun 1900..2100",
+            "from \0\0\0 where 1 = 1",
+            "from \"x.csv\" keep columns , , , drop columns ,",
+            "rename column -> to from save to",
+            "\"\"\"\"\"\"\"\"\"\"\"\"\"\"",
+        ];
+
+        for sample in edge_inputs {
+            let _ = parse_command(sample, CommandLang::En);
+            let _ = parse_command(sample, CommandLang::Id);
+        }
+
+        // Deterministic PRNG byte/UTF-8 corpus (500 iterations, zero panics)
+        let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789 \"'=!<>.(),[]_-\n\t"
+            .chars()
+            .collect();
+        let mut seed: u64 = 0x5EED_C0DE_2026_u64;
+        for iter in 0..500_usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let len = (seed as usize % 96) + (iter % 17);
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let ch = alphabet[(seed as usize) % alphabet.len()];
+                s.push(ch);
+            }
+            let _ = parse_command(&s, CommandLang::En);
+            let _ = parse_command(&s, CommandLang::Id);
+        }
     }
 }

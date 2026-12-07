@@ -2,13 +2,14 @@
 
 //! PyO3 FFI boundary exposing Rowforge's Rust core as `rowforge_core`.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use rf_core::ENGINE_VERSION;
+use rf_core::{execute_command, preview_command, CommandLang, CoreError, ENGINE_VERSION};
 use rf_io::{read_table, write_table, ProcessNotes};
 use rf_security::{AuditEvent, AuditLog, PathGuard, Policy, SecurityError};
 
@@ -135,6 +136,119 @@ fn convert_data_file(
     serde_json::to_string(&summary).map_err(|err| PyValueError::new_err(err.to_string()))
 }
 
+fn parse_lang_and_confirmations(
+    lang: &str,
+    confirmed_json: Option<&str>,
+) -> PyResult<(CommandLang, HashMap<String, String>)> {
+    let parsed_lang = CommandLang::parse_code(lang).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "unsupported command language '{lang}'; expected 'en' or 'id'"
+        ))
+    })?;
+    let confirmed = match confirmed_json {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<HashMap<String, String>>(raw)
+            .map_err(|err| PyValueError::new_err(format!("invalid confirmation map: {err}")))?,
+        _ => HashMap::new(),
+    };
+    Ok((parsed_lang, confirmed))
+}
+
+fn load_policy_and_guard(policy_path: &str) -> PyResult<(Policy, PathGuard)> {
+    let policy = Policy::load_from_file(Path::new(policy_path))
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let guard = PathGuard::new(
+        &policy.workspace.input_dirs,
+        &policy.workspace.output_dir,
+        policy.files.allow_symlinks,
+        policy.files.block_unc_paths,
+    )
+    .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    Ok((policy, guard))
+}
+
+/// Parses, validates, and generates a dry-run `"I understand: ..."` plan + 20-row masked preview.
+#[pyfunction]
+#[pyo3(signature = (policy_path, command, lang="en", confirmed_json=None))]
+fn preview_command_file(
+    policy_path: &str,
+    command: &str,
+    lang: &str,
+    confirmed_json: Option<&str>,
+) -> PyResult<String> {
+    let (parsed_lang, confirmed) = parse_lang_and_confirmations(lang, confirmed_json)?;
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+
+    match preview_command(command, parsed_lang, &policy, &guard, &confirmed) {
+        Ok(preview) => {
+            let payload = serde_json::json!({
+                "status": "ok",
+                "preview": preview,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(CoreError::ColumnNeedsConfirmation {
+            typed,
+            candidates,
+            message,
+        }) => {
+            let payload = serde_json::json!({
+                "status": "needs_confirmation",
+                "typed": typed,
+                "candidates": candidates,
+                "message": message,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(err) => Err(PyValueError::new_err(err.to_string())),
+    }
+}
+
+/// Validates and atomically executes a natural-language data command under `policy.toml`.
+#[pyfunction]
+#[pyo3(signature = (policy_path, command, lang="en", confirmed_json=None, audit_log_path=None))]
+fn execute_command_file(
+    policy_path: &str,
+    command: &str,
+    lang: &str,
+    confirmed_json: Option<&str>,
+    audit_log_path: Option<&str>,
+) -> PyResult<String> {
+    let (parsed_lang, confirmed) = parse_lang_and_confirmations(lang, confirmed_json)?;
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+    let audit_path = audit_log_path.map(Path::new);
+
+    match execute_command(
+        command,
+        parsed_lang,
+        &policy,
+        &guard,
+        &confirmed,
+        audit_path,
+    ) {
+        Ok(exec_res) => {
+            let payload = serde_json::json!({
+                "status": "ok",
+                "result": exec_res,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(CoreError::ColumnNeedsConfirmation {
+            typed,
+            candidates,
+            message,
+        }) => {
+            let payload = serde_json::json!({
+                "status": "needs_confirmation",
+                "typed": typed,
+                "candidates": candidates,
+                "message": message,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(err) => Err(PyValueError::new_err(err.to_string())),
+    }
+}
+
 /// Native Rust extension module imported by Python as `rowforge_core`.
 #[pymodule]
 fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -143,5 +257,7 @@ fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(verify_audit_log, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_data_file, m)?)?;
     m.add_function(wrap_pyfunction!(convert_data_file, m)?)?;
+    m.add_function(wrap_pyfunction!(preview_command_file, m)?)?;
+    m.add_function(wrap_pyfunction!(execute_command_file, m)?)?;
     Ok(())
 }
