@@ -154,3 +154,48 @@ jobs:
             assembled/*
           body_path: CHANGELOG.md
           generate_release_notes: true
+
+  publish-container:
+    name: Publish OCI Package (GitHub Packages / GHCR)
+    needs: build-artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Linux wheel artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rowforge-linux-x86_64
+          path: pkg-ctx
+
+      - name: Copy Dockerfile into build context
+        run: cp Dockerfile pkg-ctx/Dockerfile
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build, smoke-test offline, and push OCI container package
+        run: |
+          OWNER_LOWER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/rowforge"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="1.0.0"
+          fi
+          docker build \
+            --build-arg "VERSION=${VERSION}" \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:latest" \
+            pkg-ctx
+          docker run --rm --network=none "${IMAGE}:${VERSION}" version
+          docker push "${IMAGE}:${VERSION}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            docker push "${IMAGE}:latest"
+          fi
