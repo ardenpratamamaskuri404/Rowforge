@@ -13,6 +13,7 @@ from typing import Annotated
 import rowforge_core
 import typer
 from rich.console import Console
+from rich.table import Table
 
 app = typer.Typer(
     name="rowforge",
@@ -116,6 +117,186 @@ def convert_file(
     console.print(
         f"[green]Done![/green] Wrote {summary['rows_written']} rows "
         f"({summary['sanitized_cells']} formula cells sanitized) -> {summary['output_path']}"
+    )
+
+
+def _parse_confirm_pairs(items: list[str] | None) -> str | None:
+    if not items:
+        return None
+    mapping: dict[str, str] = {}
+    for pair in items:
+        if "=" not in pair:
+            console.print(
+                f"[red]Invalid --confirm-column value '{pair}': expected 'typed=actual'.[/red]"
+            )
+            raise typer.Exit(code=1)
+        typed, actual = pair.split("=", 1)
+        mapping[typed.strip()] = actual.strip()
+    return json.dumps(mapping)
+
+
+def _render_preview(headers: list[str], rows: list[list[str]], title: str) -> None:
+    table = Table(title=title, show_lines=False)
+    for col in headers:
+        table.add_column(col)
+    for row in rows:
+        table.add_row(*row)
+    console.print(table)
+
+
+@app.command("plan")
+def plan_command(
+    command: Annotated[
+        str,
+        typer.Argument(..., help="Natural-language data command (EN or ID)."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Command dictionary language ('en' or 'id')."),
+    ] = "en",
+    confirm_column: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--confirm-column",
+            "-c",
+            help="Explicit column mapping for fuzzy matches (typed=actual).",
+        ),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Parse, validate, explain ('I understand: ...'), and show a 20-row masked preview."""
+    confirmed_json = _parse_confirm_pairs(confirm_column)
+    try:
+        raw_json = rowforge_core.preview_command_file(
+            str(policy_path), command, lang, confirmed_json
+        )
+    except ValueError as exc:
+        console.print(f"[red]Plan rejected:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    payload = json.loads(raw_json)
+    if payload.get("status") == "needs_confirmation":
+        if json_output:
+            typer.echo(raw_json)
+        else:
+            console.print(f"[yellow]{payload['message']}[/yellow]")
+            candidates = payload.get("candidates", [])
+            if candidates:
+                typed = payload["typed"]
+                console.print(f"Re-run with `--confirm-column \"{typed}={candidates[0]}\"`.")
+        raise typer.Exit(code=2)
+
+    preview = payload["preview"]
+    if json_output:
+        typer.echo(raw_json)
+        return
+
+    console.print(f"[cyan]{preview['explanation']}[/cyan]")
+    console.print(
+        f"Rows: {preview['input_rows']} input -> {preview['matched_rows']} matched "
+        f"(showing up to 20 preview rows)"
+    )
+    if preview["masked_columns"]:
+        masked_list = ", ".join(preview["masked_columns"])
+        console.print(f"[yellow]Masked PII columns:[/yellow] {masked_list}")
+    if preview["requires_large_export_confirmation"]:
+        console.print(
+            "[yellow]Warning:[/yellow] Dataset exceeds require_confirmation_over_rows limit."
+        )
+    _render_preview(preview["headers"], preview["preview_rows"], "Masked Preview")
+
+
+@app.command("run")
+def run_command(
+    command: Annotated[
+        str,
+        typer.Argument(..., help="Natural-language data command (EN or ID)."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Command dictionary language ('en' or 'id')."),
+    ] = "en",
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Plan and show 20-row masked preview without writing output.",
+        ),
+    ] = False,
+    confirm_column: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--confirm-column",
+            "-c",
+            help="Explicit column mapping for fuzzy matches (typed=actual).",
+        ),
+    ] = None,
+    audit_log: Annotated[
+        Path | None,
+        typer.Option("--audit-log", help="Optional path to append audit log entry."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Plan and atomically execute a natural-language command under policy.toml."""
+    if dry_run:
+        plan_command(
+            command=command,
+            policy_path=policy_path,
+            lang=lang,
+            confirm_column=confirm_column,
+            json_output=json_output,
+        )
+        return
+
+    confirmed_json = _parse_confirm_pairs(confirm_column)
+    try:
+        raw_json = rowforge_core.execute_command_file(
+            str(policy_path),
+            command,
+            lang,
+            confirmed_json,
+            str(audit_log) if audit_log is not None else None,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Run failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    payload = json.loads(raw_json)
+    if payload.get("status") == "needs_confirmation":
+        if json_output:
+            typer.echo(raw_json)
+        else:
+            console.print(f"[yellow]{payload['message']}[/yellow]")
+            candidates = payload.get("candidates", [])
+            if candidates:
+                typed = payload["typed"]
+                console.print(f"Re-run with `--confirm-column \"{typed}={candidates[0]}\"`.")
+        raise typer.Exit(code=2)
+
+    result = payload["result"]
+    if json_output:
+        typer.echo(raw_json)
+        return
+
+    console.print(f"[cyan]{result['explanation']}[/cyan]")
+    console.print(
+        f"[green]Done![/green] {result['input_rows']} -> {result['output_rows']} rows "
+        f"({result['sanitized_cells']} formula cells sanitized) -> {result['output_path']} "
+        f"({result['duration_ms']} ms)"
     )
 
 
