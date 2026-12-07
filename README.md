@@ -23,6 +23,7 @@ Rowforge is a deterministic, **non-AI** data processing workbench built with a *
   - [4. Signed Workflow Recipes (`.rfr`)](#4-signed-workflow-recipes-rfr)
 - [Before & After Example](#before--after-example)
 - [How the System Works (Architecture & Pipeline)](#how-the-system-works-architecture--pipeline)
+- [Security Model & Public Verification](#security-model--public-verification)
 - [Documentation Index & Wiki](#documentation-index--wiki)
 - [Security & Contributing](#security--contributing)
 
@@ -318,6 +319,52 @@ Rowforge separates **untrusted UI presentation** (Python) from **all data proces
 | **PyO3 Bridge** | [crates/rf-py](crates/rf-py) | Safe FFI functions exported to Python as `rowforge_core` |
 | **Desktop & CLI** | [python/rowforge](python/rowforge) | Thin `Typer` CLI, `PySide6` Desktop GUI, QSS theme engine (`tokens.json`), EN/ID UI helpers |
 | **Release Tooling** | [packaging](packaging) | PyInstaller bundle spec, unified launcher, CycloneDX 1.5 & SPDX 2.3 SBOM + `SHA256SUMS.txt` generator |
+
+---
+
+## Security Model & Public Verification
+
+Rowforge is designed under a **Fail-Closed, Zero-Trust Input** security model so users and security reviewers can inspect and verify every guarantee independently.
+
+### 1. Why Rowforge Blocks Certain Files & Behaviors (No Misunderstandings)
+
+| Behavior Users Notice | Security Reason Behind It |
+|-----------------------|---------------------------|
+| **No telemetry, updates, or cloud login (`🔒 Offline`)** | Rowforge contains **zero networking crates** in Rust and **zero HTTP/socket APIs** in Python—proven by `cargo deny check` and regex hygiene checks in CI. Your data never leaves disk. |
+| **Blocks `.xlsm`, `.xlsb`, and legacy `.xls`** | Macro-capable spreadsheets can execute hidden VBA malware. Rowforge uses pure-Rust `calamine` (data-only) and inspects ZIP entries to reject disguised `vbaProject.bin` payloads. Re-save trusted files as `.xlsx`. |
+| **Rejects paths outside `input_dirs` / `output_dir`** | Prevents path traversal (`../`), symlink/junction escapes, Windows UNC shares (`\\server\share`), and device-name writes (`CON`, `NUL`). In the GUI, picking an external file prompts cleanly to copy it into `workspace/input/`. |
+| **Asks `"Which column did you mean?"` on ambiguity** | Instead of AI-guessing, Rowforge refuses to run if two columns normalize identically or a typo only matches fuzzily, preventing accidental modification of the wrong financial/HR column. |
+| **Masks columns (`3201****`) in preview & `issues.csv`** | Protects sensitive PII (`nik`, `national_id`, `phone`, `email`) from shoulder-surfing or leakage in unprivileged exports and quarantine files. Literal values on masked columns are redacted as `[REDACTED]` inside `audit.log`. |
+| **Prefixes `'` before `=`, `+`, `-`, `@` cells** | Stops malicious spreadsheet formula injection (`=HYPERLINK(...)`, `+cmd\|...`) from executing when cleaned outputs are opened in Excel or LibreOffice. |
+| **Rejects `.rfr` recipes with missing or invalid signatures** | Ensures saved automation workflows cannot be silently altered before re-execution (`Ed25519` or constant-time `HMAC-SHA256` over canonical AST SHA-256). |
+| **Disables full export / policy edits for `viewer`/`operator`** | Enforces Role-Based Access Control (RBAC) in Rust (`rf-security`), not just disabled UI buttons; `policy.toml` must sit outside data folders and supports detached Ed25519 signing. |
+
+### 2. Automated Verification Run on Every Change (CI Gates)
+
+Every Pull Request and release is checked automatically in public GitHub Actions ([ci.yml](.github/workflows/ci.yml), [security.yml](.github/workflows/security.yml), and CodeQL):
+- **Rust Memory & Supply-Chain Safety**: `#![forbid(unsafe_code)]`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, and `cargo audit`.
+- **Zero-Network / Zero-Dynamic-Code Hygiene**: Fails CI if networking crates, `std::process::Command`, `unsafe {}`, `eval(`, `exec(`, `pickle`, `subprocess`, `ctypes`, `requests`, or Unicode BiDi (Trojan Source) characters appear.
+- **Python Strictness & Packaging**: `ruff check`, `mypy --strict`, `pytest -v` (including `pytest-qt`), `pip-audit --local`, and GitHub Dependency Review.
+- **Release Integrity**: Cross-platform builds attach **CycloneDX v1.5** (`*.cdx.json`) and **SPDX v2.3** (`*.spdx.json`) SBOMs, `SHA256SUMS.txt`, ClamAV scans, and GitHub **SLSA Build Provenance** attestations.
+
+### 3. Verify Everything Locally Yourself
+
+```bash
+# Audit dependencies, Rust core, Python types, and security tests
+cargo deny check && cargo audit
+cargo test --workspace
+ruff check python/ packaging/ tests/ && mypy python/ packaging/
+QT_QPA_PLATFORM=offscreen pytest -v
+pip-audit --local
+
+# Verify local workspace policy and tamper-evident audit chain
+rowforge security check --policy policy.toml --audit-log audit.log
+rowforge audit verify audit.log
+
+# Verify downloaded v1.0.0 release package authenticity
+sha256sum -c SHA256SUMS.txt
+gh attestation verify rowforge-desktop-*.tar.gz --repo ardenpratamamaskuri404/Rowforge
+```
 
 ---
 
