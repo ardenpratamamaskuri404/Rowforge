@@ -77,7 +77,173 @@ pub fn write_table(
 ) -> Result<WriteSummary, IoError> {
     let canonical_out = guard.validate_write_path(output_path)?;
     let format = FileFormat::from_path(&canonical_out)?;
+    let rows_out = table.total_rows();
+    validate_export_policy(rows_out, format, policy)?;
 
+    match format {
+        FileFormat::Csv => write_delimited_atomic(table, &canonical_out, b',', FileFormat::Csv),
+        FileFormat::Tsv => write_delimited_atomic(table, &canonical_out, b'\t', FileFormat::Tsv),
+        FileFormat::Xlsx => write_xlsx_atomic(table, &canonical_out, notes),
+        FileFormat::Parquet => write_parquet_atomic(table, &canonical_out),
+    }
+}
+
+/// Atomically writes multiple named tables into one `.xlsx` workbook (each group as a formatted sheet)
+/// plus a `"Process Notes"` sheet.
+pub fn write_multi_sheet_xlsx(
+    sheets: &[(String, LoadedTable)],
+    output_path: &Path,
+    policy: &Policy,
+    guard: &PathGuard,
+    notes: &ProcessNotes,
+) -> Result<WriteSummary, IoError> {
+    let canonical_out = guard.validate_write_path(output_path)?;
+    let format = FileFormat::from_path(&canonical_out)?;
+    if format != FileFormat::Xlsx {
+        return Err(IoError::UnsupportedFormat(format!(
+            "multi-sheet split requires .xlsx output, got '.{}'",
+            format.as_str()
+        )));
+    }
+
+    let total_rows: u64 = sheets.iter().map(|(_, t)| t.total_rows()).sum();
+    validate_export_policy(total_rows, format, policy)?;
+
+    let parent = canonical_out.parent().ok_or_else(|| {
+        IoError::InvalidInput("output path must have a parent directory".to_owned())
+    })?;
+    let temp = NamedTempFile::new_in(parent)?;
+    let temp_path = temp.into_temp_path();
+
+    let mut workbook = Workbook::new();
+    let header_fmt = Format::new().set_bold();
+    let date_fmt = Format::new().set_num_format("yyyy-mm-dd");
+    let int_fmt = Format::new().set_num_format("#,##0");
+    let float_fmt = Format::new().set_num_format("#,##0.##");
+
+    let mut sanitized_cells: u64 = 0;
+    let mut used_names = std::collections::HashSet::new();
+    used_names.insert("process notes".to_owned());
+    let mut total_sheets_written: usize = 0;
+
+    if sheets.is_empty() {
+        let ws = workbook.add_worksheet();
+        ws.set_name("Empty")
+            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+        total_sheets_written = 1;
+    } else {
+        for (raw_name, table) in sheets {
+            let base_name = unique_xlsx_sheet_name(raw_name, &mut used_names);
+            let mut part_idx: usize = 1;
+            let mut sheet_row_idx: u32 = 1;
+            let num_cols = table.headers.len();
+            let mut col_widths: Vec<f64> = vec![10.0; num_cols];
+
+            let mut worksheet = workbook.add_worksheet();
+            worksheet
+                .set_name(&base_name)
+                .map_err(|e| IoError::Xlsx(e.to_string()))?;
+            total_sheets_written += 1;
+            sanitized_cells +=
+                init_sheet_headers(worksheet, &table.headers, &header_fmt, &mut col_widths)?;
+
+            for batch in &table.batches {
+                for r in 0..batch.num_rows() {
+                    if sheet_row_idx as usize > EXCEL_MAX_DATA_ROWS_PER_SHEET {
+                        finalize_sheet(worksheet, sheet_row_idx - 1, &col_widths)?;
+                        part_idx += 1;
+                        let part_name = unique_xlsx_sheet_name(
+                            &format!("{base_name}_{part_idx}"),
+                            &mut used_names,
+                        );
+                        worksheet = workbook.add_worksheet();
+                        worksheet
+                            .set_name(&part_name)
+                            .map_err(|e| IoError::Xlsx(e.to_string()))?;
+                        total_sheets_written += 1;
+                        col_widths.fill(10.0);
+                        sanitized_cells += init_sheet_headers(
+                            worksheet,
+                            &table.headers,
+                            &header_fmt,
+                            &mut col_widths,
+                        )?;
+                        sheet_row_idx = 1;
+                    }
+
+                    sanitized_cells += write_batch_row_to_xlsx(
+                        worksheet,
+                        batch,
+                        r,
+                        sheet_row_idx,
+                        &date_fmt,
+                        &int_fmt,
+                        &float_fmt,
+                        &mut col_widths,
+                    )?;
+                    sheet_row_idx += 1;
+                }
+            }
+
+            let last_data_row = sheet_row_idx.saturating_sub(1);
+            finalize_sheet(worksheet, last_data_row, &col_widths)?;
+        }
+    }
+
+    write_process_notes_sheet(&mut workbook, notes, sanitized_cells, &header_fmt)?;
+    workbook
+        .save(&temp_path)
+        .map_err(|e| IoError::Xlsx(e.to_string()))?;
+
+    let _ = File::open(&temp_path)?;
+    temp_path
+        .persist(&canonical_out)
+        .map_err(|e| IoError::Io(e.error))?;
+
+    Ok(WriteSummary {
+        output_path: canonical_out,
+        format: FileFormat::Xlsx.as_str().to_owned(),
+        rows_written: total_rows,
+        sheets_written: total_sheets_written,
+        sanitized_cells,
+    })
+}
+
+/// Atomically writes one file per split group inside a single sanitized subfolder under `output_dir`.
+pub fn write_split_folder(
+    groups: &[(String, LoadedTable)],
+    folder_name: &str,
+    format: FileFormat,
+    policy: &Policy,
+    guard: &PathGuard,
+    notes: &ProcessNotes,
+) -> Result<Vec<WriteSummary>, IoError> {
+    let folder_path = guard.validate_single_output_subdir(folder_name)?;
+    let total_rows: u64 = groups.iter().map(|(_, t)| t.total_rows()).sum();
+    validate_export_policy(total_rows, format, policy)?;
+
+    std::fs::create_dir_all(&folder_path)?;
+    let ext = format.as_str();
+    let mut used_stems = std::collections::HashSet::new();
+    let mut summaries = Vec::with_capacity(groups.len());
+
+    for (idx, (raw_group, table)) in groups.iter().enumerate() {
+        let stem = unique_file_stem(raw_group, idx + 1, &mut used_stems);
+        let file_path = folder_path.join(format!("{stem}.{ext}"));
+        let mut group_notes = notes.clone();
+        group_notes.rows_out = table.total_rows();
+        let summary = write_table(table, &file_path, policy, guard, &group_notes)?;
+        summaries.push(summary);
+    }
+
+    Ok(summaries)
+}
+
+fn validate_export_policy(
+    rows_out: u64,
+    format: FileFormat,
+    policy: &Policy,
+) -> Result<(), IoError> {
     let allowed = policy.files.allowed_write.iter().any(|item| {
         item.trim_start_matches('.')
             .eq_ignore_ascii_case(format.as_str())
@@ -97,7 +263,6 @@ pub fn write_table(
         )));
     }
 
-    let rows_out = table.total_rows();
     if rows_out > perms.max_export_rows {
         return Err(IoError::ExportDenied(format!(
             "output row count ({rows_out}) exceeds role '{}' max_export_rows ({})",
@@ -111,13 +276,73 @@ pub fn write_table(
             max_rows: policy.limits.max_output_rows,
         });
     }
+    Ok(())
+}
 
-    match format {
-        FileFormat::Csv => write_delimited_atomic(table, &canonical_out, b',', FileFormat::Csv),
-        FileFormat::Tsv => write_delimited_atomic(table, &canonical_out, b'\t', FileFormat::Tsv),
-        FileFormat::Xlsx => write_xlsx_atomic(table, &canonical_out, notes),
-        FileFormat::Parquet => write_parquet_atomic(table, &canonical_out),
+fn unique_xlsx_sheet_name(raw: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '[' | ']' | '*' | '?' | '/' | '\\' | ':') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('\'').trim();
+    let base = if trimmed.is_empty() {
+        "Group".to_owned()
+    } else {
+        trimmed.chars().take(26).collect()
+    };
+
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while !used.insert(candidate.to_ascii_lowercase()) {
+        let tag = format!("_{suffix}");
+        let prefix_len = 31_usize.saturating_sub(tag.len());
+        let prefix: String = base.chars().take(prefix_len).collect();
+        candidate = format!("{prefix}{tag}");
+        suffix += 1;
     }
+    candidate
+}
+
+fn unique_file_stem(
+    raw: &str,
+    fallback_idx: usize,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let mut cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while cleaned.contains("__") {
+        cleaned = cleaned.replace("__", "_");
+    }
+    let cleaned = cleaned.trim_matches('_').to_owned();
+    let base = if cleaned.is_empty() {
+        format!("group_{fallback_idx}")
+    } else {
+        cleaned.chars().take(64).collect()
+    };
+
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while !used.insert(candidate.to_ascii_lowercase()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
 }
 
 fn write_delimited_atomic(

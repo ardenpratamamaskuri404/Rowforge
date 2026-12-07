@@ -14,15 +14,18 @@ use arrow_select::filter::filter_record_batch;
 use arrow_select::take::take;
 use jiff::{civil::Date, Span};
 use rf_io::{
-    parse_flexible_date, write_table, ColumnQuality, InferredType, LoadedTable, ProcessNotes,
-    QualityReport,
+    parse_flexible_date, write_multi_sheet_xlsx, write_split_folder, write_table, ColumnQuality,
+    FileFormat, InferredType, LoadedTable, ProcessNotes, QualityReport,
 };
 use rf_security::{redact_command_literals, AuditEvent, AuditLog, PathGuard, Policy};
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{CompareOp, FilterExpr, Literal, PipelineStep};
+use crate::ast::{CompareOp, FilterExpr, Literal, PipelineStep, SourceSpec};
 use crate::errors::{CommandLang, CoreError};
-use crate::planner::{build_plan, ValidatedPlan};
+use crate::ops::{
+    apply_clean, apply_deduplicate, apply_join, apply_split, apply_summarize, IssueRecorder,
+};
+use crate::planner::{build_plan, PlannedInputs, ValidatedPlan};
 use crate::schema::ColumnMatch;
 
 const PREVIEW_ROW_LIMIT: usize = 20;
@@ -35,14 +38,16 @@ pub struct PreviewResult {
     pub ast_json: String,
     pub input_rows: u64,
     pub matched_rows: u64,
+    pub issues_rows: u64,
     pub headers: Vec<String>,
     pub preview_rows: Vec<Vec<String>>,
     pub masked_columns: Vec<String>,
+    pub split_group_counts: Vec<(String, u64)>,
     pub requires_large_export_confirmation: bool,
     pub resolutions: Vec<ColumnMatch>,
 }
 
-/// Result of executing a command and writing an atomic output file.
+/// Result of executing a command and writing an atomic output file (or split folder/sheets).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionResult {
     pub explanation: String,
@@ -50,9 +55,13 @@ pub struct ExecutionResult {
     pub input_rows: u64,
     pub output_rows: u64,
     pub output_path: String,
+    pub output_paths: Vec<String>,
     pub output_format: String,
     pub sanitized_cells: u64,
     pub sheets_written: usize,
+    pub split_groups: usize,
+    pub issues_path: Option<String>,
+    pub issues_rows: u64,
     pub headers: Vec<String>,
     pub preview_rows: Vec<Vec<String>>,
     pub duration_ms: u64,
@@ -66,10 +75,22 @@ pub fn preview_command(
     guard: &PathGuard,
     confirmed_columns: &HashMap<String, String>,
 ) -> Result<PreviewResult, CoreError> {
-    let (plan, loaded) = build_plan(raw_command, lang, policy, guard, confirmed_columns, false)?;
-    let input_rows = loaded.total_rows();
-    let transformed = apply_pipeline(&loaded, &plan)?;
+    let (plan, inputs) = build_plan(raw_command, lang, policy, guard, confirmed_columns, false)?;
+    let input_rows = inputs.primary.total_rows();
+    let mut issues = IssueRecorder::default();
+    let transformed = apply_pipeline(&inputs, &plan, &mut issues)?;
     let matched_rows = transformed.total_rows();
+    let issues_rows = issues.len();
+
+    let split_group_counts = if let Some(split_spec) = &plan.ast.split {
+        let batch = coalesce_batches(&transformed)?;
+        apply_split(&transformed, &batch, split_spec)?
+            .into_iter()
+            .map(|(name, t)| (name, t.total_rows()))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let ast_json = serde_json::to_string_pretty(&plan.ast)
         .map_err(|e| CoreError::Execution(format!("failed to serialize AST: {e}")))?;
@@ -82,15 +103,17 @@ pub fn preview_command(
         ast_json,
         input_rows,
         matched_rows,
+        issues_rows,
         headers: transformed.headers,
         preview_rows,
         masked_columns,
+        split_group_counts,
         requires_large_export_confirmation: plan.requires_large_export_confirmation,
         resolutions: plan.resolutions,
     })
 }
 
-/// Executes a validated command end-to-end and atomically writes the output file + audit entry.
+/// Executes a validated command end-to-end and atomically writes the output(s) + audit entry.
 pub fn execute_command(
     raw_command: &str,
     lang: CommandLang,
@@ -100,10 +123,12 @@ pub fn execute_command(
     audit_log_path: Option<&Path>,
 ) -> Result<ExecutionResult, CoreError> {
     let started = Instant::now();
-    let (plan, loaded) = build_plan(raw_command, lang, policy, guard, confirmed_columns, true)?;
-    let input_rows = loaded.total_rows();
-    let transformed = apply_pipeline(&loaded, &plan)?;
+    let (plan, inputs) = build_plan(raw_command, lang, policy, guard, confirmed_columns, true)?;
+    let input_rows = inputs.primary.total_rows();
+    let mut issues = IssueRecorder::default();
+    let transformed = apply_pipeline(&inputs, &plan, &mut issues)?;
     let output_rows = transformed.total_rows();
+    let issues_rows = issues.len();
 
     let output_path = plan.output_path.as_ref().ok_or_else(|| {
         CoreError::Validation(match lang {
@@ -112,28 +137,97 @@ pub fn execute_command(
         })
     })?;
 
+    let input_files_str: Vec<String> = plan
+        .input_paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
     let mut notes = ProcessNotes::new(
         redact_command_literals(raw_command, &policy.export.mask_columns),
-        vec![plan.input_path.display().to_string()],
+        input_files_str.clone(),
         input_rows,
         output_rows,
     );
     notes.duration_ms = started.elapsed().as_millis() as u64;
 
-    let write_summary = write_table(&transformed, output_path, policy, guard, &notes)?;
+    let (primary_out, all_out_paths, out_format, sanitized_cells, sheets_written, split_groups) =
+        if let Some(split_spec) = &plan.ast.split {
+            let batch = coalesce_batches(&transformed)?;
+            let groups = apply_split(&transformed, &batch, split_spec)?;
+            let group_count = groups.len();
+            if plan.output_is_folder {
+                let folder_name = plan
+                    .ast
+                    .output
+                    .as_ref()
+                    .map(|o| o.path.as_str())
+                    .unwrap_or("split_output");
+                let summaries = write_split_folder(
+                    &groups,
+                    folder_name,
+                    FileFormat::Csv,
+                    policy,
+                    guard,
+                    &notes,
+                )?;
+                let mut paths = Vec::with_capacity(summaries.len());
+                let mut total_sanitized = 0u64;
+                for s in &summaries {
+                    paths.push(s.output_path.display().to_string());
+                    total_sanitized += s.sanitized_cells;
+                }
+                (
+                    output_path.display().to_string(),
+                    paths,
+                    "csv_folder".to_owned(),
+                    total_sanitized,
+                    0,
+                    group_count,
+                )
+            } else {
+                let summary = write_multi_sheet_xlsx(&groups, output_path, policy, guard, &notes)?;
+                let p_str = summary.output_path.display().to_string();
+                (
+                    p_str.clone(),
+                    vec![p_str],
+                    summary.format,
+                    summary.sanitized_cells,
+                    summary.sheets_written,
+                    group_count,
+                )
+            }
+        } else {
+            let summary = write_table(&transformed, output_path, policy, guard, &notes)?;
+            let p_str = summary.output_path.display().to_string();
+            (
+                p_str.clone(),
+                vec![p_str],
+                summary.format,
+                summary.sanitized_cells,
+                summary.sheets_written,
+                0,
+            )
+        };
+
+    let issues_path = if !issues.is_empty() {
+        let written = write_masked_issues_csv(issues, output_path, policy, guard, &notes)?;
+        Some(written.display().to_string())
+    } else {
+        None
+    };
+
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if let Some(log_path) = audit_log_path {
         let log = AuditLog::new(log_path);
-        let out_str = write_summary.output_path.display().to_string();
         log.append(AuditEvent {
             role: policy.roles.active_role.as_str(),
             raw_command,
             mask_columns: &policy.export.mask_columns,
-            input_files: vec![plan.input_path.display().to_string()],
+            input_files: input_files_str,
             row_count_in: input_rows,
             row_count_out: output_rows,
-            output_file: &out_str,
+            output_file: &primary_out,
             status: "success",
         })?;
     }
@@ -148,14 +242,63 @@ pub fn execute_command(
         ast_json,
         input_rows,
         output_rows,
-        output_path: write_summary.output_path.display().to_string(),
-        output_format: write_summary.format,
-        sanitized_cells: write_summary.sanitized_cells,
-        sheets_written: write_summary.sheets_written,
+        output_path: primary_out,
+        output_paths: all_out_paths,
+        output_format: out_format,
+        sanitized_cells,
+        sheets_written,
+        split_groups,
+        issues_path,
+        issues_rows,
         headers: transformed.headers,
         preview_rows,
         duration_ms,
     })
+}
+
+fn write_masked_issues_csv(
+    mut issues: IssueRecorder,
+    primary_output: &Path,
+    policy: &Policy,
+    guard: &PathGuard,
+    notes: &ProcessNotes,
+) -> Result<std::path::PathBuf, CoreError> {
+    if !policy.active_permissions().can_unmask && !policy.export.mask_columns.is_empty() {
+        let mask_idxs: Vec<usize> = issues
+            .headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| {
+                policy
+                    .export
+                    .mask_columns
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(h))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        for row in &mut issues.rows {
+            for &idx in &mask_idxs {
+                if let Some(cell) = row.get_mut(idx) {
+                    if !cell.is_empty() {
+                        *cell = mask_sensitive_value(cell);
+                    }
+                }
+            }
+        }
+    }
+
+    let stem = primary_output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let issues_file = policy
+        .workspace
+        .output_dir
+        .join(format!("{stem}-issues.csv"));
+    let issues_table = issues.into_loaded_table()?;
+    let summary = write_table(&issues_table, &issues_file, policy, guard, notes)?;
+    Ok(summary.output_path)
 }
 
 fn build_masked_preview(
@@ -238,8 +381,23 @@ fn coalesce_batches(table: &LoadedTable) -> Result<RecordBatch, CoreError> {
         .map_err(|e| CoreError::Execution(format!("failed to merge record batches: {e}")))
 }
 
-fn apply_pipeline(table: &LoadedTable, plan: &ValidatedPlan) -> Result<LoadedTable, CoreError> {
-    let mut batch = coalesce_batches(table)?;
+fn apply_pipeline(
+    inputs: &PlannedInputs,
+    plan: &ValidatedPlan,
+    issues: &mut IssueRecorder,
+) -> Result<LoadedTable, CoreError> {
+    let mut batch = coalesce_batches(&inputs.primary)?;
+
+    if let (
+        SourceSpec::Join {
+            join_kind, keys, ..
+        },
+        Some((right_table, right_keys)),
+    ) = (&plan.ast.source, &inputs.secondary)
+    {
+        let right_batch = coalesce_batches(right_table)?;
+        batch = apply_join(&batch, &right_batch, *join_kind, keys, right_keys)?;
+    }
 
     for step in &plan.ast.steps {
         batch = match step {
@@ -247,6 +405,9 @@ fn apply_pipeline(table: &LoadedTable, plan: &ValidatedPlan) -> Result<LoadedTab
             PipelineStep::KeepColumns { columns } => apply_keep_columns(&batch, columns)?,
             PipelineStep::DropColumns { columns } => apply_drop_columns(&batch, columns)?,
             PipelineStep::RenameColumns { mappings } => apply_rename_columns(&batch, mappings)?,
+            PipelineStep::Deduplicate { keys } => apply_deduplicate(&batch, keys)?,
+            PipelineStep::Clean { rules } => apply_clean(&batch, rules, issues)?,
+            PipelineStep::Summarize { aggs, group_by } => apply_summarize(&batch, aggs, group_by)?,
             PipelineStep::Sort { keys } => apply_sort(&batch, keys)?,
         };
     }
@@ -282,9 +443,9 @@ fn apply_pipeline(table: &LoadedTable, plan: &ValidatedPlan) -> Result<LoadedTab
             column_count: headers.len(),
             duplicate_row_count: 0,
             columns: columns_quality,
-            warnings: table.quality.warnings.clone(),
+            warnings: inputs.primary.quality.warnings.clone(),
         },
-        source_format: table.source_format,
+        source_format: inputs.primary.source_format,
     })
 }
 

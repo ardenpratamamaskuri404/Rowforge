@@ -291,6 +291,11 @@ fn normalize_synonym(raw: &str, lang: CommandLang) -> String {
             "ascending" => "asc".to_owned(),
             "descending" => "desc".to_owned(),
             "export" | "write" => "save".to_owned(),
+            "partition" => "split".to_owned(),
+            "dedup" => "deduplicate".to_owned(),
+            "standardize" => "normalize".to_owned(),
+            "combine" | "concat" => "merge".to_owned(),
+            "average" => "avg".to_owned(),
             _ => lower,
         },
         CommandLang::Id => match lower.as_str() {
@@ -305,6 +310,9 @@ fn normalize_synonym(raw: &str, lang: CommandLang) -> String {
             "terbesar" => "turun".to_owned(),
             "ekspor" | "tulis" => "simpan".to_owned(),
             "hingga" => "sampai".to_owned(),
+            "bagi" => "pisah".to_owned(),
+            "bersihkan" => "rapikan".to_owned(),
+            "satukan" => "gabung".to_owned(),
             _ => lower,
         },
     }

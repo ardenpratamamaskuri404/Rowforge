@@ -89,3 +89,9 @@ impl CoreError {
         }
     }
 }
+
+impl From<std::io::Error> for CoreError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(rf_io::IoError::Io(err))
+    }
+}

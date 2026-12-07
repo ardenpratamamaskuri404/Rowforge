@@ -6,20 +6,22 @@ pub mod ast;
 pub mod errors;
 pub mod executor;
 pub mod lexer;
+pub mod ops;
 pub mod parser;
 pub mod planner;
 pub mod schema;
 
 pub use ast::{
-    ColumnPredicate, ColumnRename, CommandAst, CompareOp, FilterExpr, Literal, OutputSpec,
-    PipelineStep, SortKey, SourceSpec,
+    AggFunc, AggSpec, CleanRule, ColumnPredicate, ColumnRename, CommandAst, CompareOp, FilterExpr,
+    GroupKey, JoinKind, Literal, OutputSpec, PipelineStep, SortKey, SourceSpec, SplitMode,
+    SplitSpec, TimePeriod,
 };
 pub use errors::{CommandLang, CoreError};
 pub use executor::{
     execute_command, mask_sensitive_value, preview_command, ExecutionResult, PreviewResult,
 };
 pub use parser::parse_command;
-pub use planner::{build_plan, explain_ast, ValidatedPlan};
+pub use planner::{build_plan, explain_ast, PlannedInputs, ValidatedPlan};
 pub use schema::{
     match_column, normalize_column_name, resolve_ast_columns, validate_ast_types, ColumnMatch,
     MatchTier, ResolvedPipeline,
@@ -457,5 +459,112 @@ signing_algorithm = "hmac-sha256"
             let _ = parse_command(&s, CommandLang::En);
             let _ = parse_command(&s, CommandLang::Id);
         }
+    }
+
+    #[test]
+    fn stage3_split_deduplicate_clean_issues_merge_join_and_summarize() {
+        let tmp = tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let branches_dir = input_dir.join("branches");
+        let output_dir = tmp.path().join("out");
+        let recipe_dir = tmp.path().join("recipes");
+        fs::create_dir_all(&branches_dir).unwrap();
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::create_dir_all(&recipe_dir).unwrap();
+
+        fs::write(
+            branches_dir.join("jan.csv"),
+            "order_id,customer_id,nik,order_date,region,amount\n\
+             1,C1,3201010101010001,2024-01-10,East,Rp 1.500\n\
+             2,C2,3201010101010002,bad-date,West,Rp 2.000\n",
+        )
+        .unwrap();
+        fs::write(
+            branches_dir.join("feb.csv"),
+            "order_id,customer_id,nik,order_date,region,amount\n\
+             3,C1,3201010101010001,15/02/2024,East,3500\n\
+             3,C1,3201010101010001,15/02/2024,East,3500\n",
+        )
+        .unwrap();
+
+        fs::write(
+            input_dir.join("customers.csv"),
+            "customer_id,name\nC1,Andi\nC2,Budi\n",
+        )
+        .unwrap();
+
+        let policy = test_policy(&input_dir, &output_dir, &recipe_dir, Role::Operator);
+        let guard = PathGuard::new(
+            &policy.workspace.input_dirs,
+            &policy.workspace.output_dir,
+            policy.files.allow_symlinks,
+            policy.files.block_unc_paths,
+        )
+        .unwrap();
+
+        // 1. Merge folder + deduplicate + clean (isolates malformed date row to -issues.csv) + summarize
+        let merge_cmd = r#"merge folder branches/ into one, remove duplicates by order_id, clean normalize date order_date, normalize number amount, summarize sum amount, count order_id by month(order_date), region save to "monthly_summary.xlsx""#;
+        let merge_res = execute_command(
+            merge_cmd,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(merge_res.input_rows, 4);
+        assert_eq!(merge_res.output_rows, 2); // 2024-01 East, 2024-02 East
+        assert_eq!(merge_res.issues_rows, 1); // bad-date row isolated
+        let issues_path = Path::new(merge_res.issues_path.as_ref().unwrap());
+        assert!(issues_path.exists());
+        let issues_csv = fs::read_to_string(issues_path).unwrap();
+        // PII column `nik` MUST be masked even inside -issues.csv!
+        assert!(issues_csv.contains("3201********0002"));
+        assert!(!issues_csv.contains("3201010101010002"));
+
+        // 2. Left Join in Indonesian
+        let join_cmd = r#"left join branches/jan.csv with customers.csv on customer_id, simpan kolom order_id, name, region, simpan ke "joined.csv""#;
+        let join_res = execute_command(
+            join_cmd,
+            CommandLang::Id,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(join_res.output_rows, 2);
+        assert_eq!(join_res.preview_rows[0][1], "Andi");
+
+        // 3. Split by column into folder + multi-sheet XLSX split
+        let split_folder_cmd =
+            r#"from branches/jan.csv split by region into folder split_regions/"#;
+        let sf_res = execute_command(
+            split_folder_cmd,
+            CommandLang::En,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sf_res.split_groups, 2);
+        assert_eq!(sf_res.output_paths.len(), 2);
+
+        let split_xlsx_cmd = r#"pisah branches/feb.csv per tahun kolom order_date dari 2020 sampai 2025 simpan ke "feb_years.xlsx""#;
+        let sx_res = execute_command(
+            split_xlsx_cmd,
+            CommandLang::Id,
+            &policy,
+            &guard,
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sx_res.split_groups, 1);
+        assert_eq!(sx_res.sheets_written, 1);
+        assert!(Path::new(&sx_res.output_path).exists());
     }
 }

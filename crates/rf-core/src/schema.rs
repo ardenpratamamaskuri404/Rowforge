@@ -4,12 +4,13 @@ use rf_io::{ensure_no_bidi, parse_flexible_date, ColumnQuality, InferredType, Qu
 use serde::{Deserialize, Serialize};
 use strsim::jaro_winkler;
 
-use crate::ast::{ColumnPredicate, CommandAst, CompareOp, FilterExpr, Literal, PipelineStep};
+use crate::ast::{
+    AggFunc, AggSpec, CleanRule, ColumnPredicate, CommandAst, CompareOp, FilterExpr, GroupKey,
+    Literal, PipelineStep, SourceSpec, SplitMode, SplitSpec,
+};
 use crate::errors::{CommandLang, CoreError};
 
-/// Minimum Jaro-Winkler similarity to propose a fuzzy match requiring user confirmation.
 const FUZZY_CONFIRM_THRESHOLD: f64 = 0.80;
-/// Minimum Jaro-Winkler similarity to include a "Did you mean ...?" hint on not-found errors.
 const FUZZY_HINT_THRESHOLD: f64 = 0.60;
 
 /// Result of resolving a single typed column reference against known headers.
@@ -79,7 +80,6 @@ pub fn match_column(
     headers: &[String],
     confirmed: &HashMap<String, String>,
 ) -> ColumnMatch {
-    // Explicit user confirmation override (check exact key or lowercased key).
     if let Some(target) = confirmed
         .get(typed)
         .or_else(|| confirmed.get(&typed.to_ascii_lowercase()))
@@ -93,7 +93,6 @@ pub fn match_column(
         }
     }
 
-    // Tier 1: Exact match.
     if let Some(actual) = headers.iter().find(|h| h.as_str() == typed) {
         return ColumnMatch::Resolved {
             typed: typed.to_owned(),
@@ -102,7 +101,6 @@ pub fn match_column(
         };
     }
 
-    // Tier 2: Normalized case/whitespace/separator match.
     let norm_typed = normalize_column_name(typed);
     if !norm_typed.is_empty() {
         let norm_matches: Vec<String> = headers
@@ -126,7 +124,6 @@ pub fn match_column(
         }
     }
 
-    // Tier 3: Fuzzy matching via Jaro-Winkler — always requires explicit confirmation.
     let mut scored: Vec<(f64, String)> = headers
         .iter()
         .map(|h| {
@@ -161,7 +158,7 @@ pub fn match_column(
     }
 }
 
-fn resolve_or_error(
+pub(crate) fn resolve_or_error(
     typed: &str,
     headers: &[String],
     confirmed: &HashMap<String, String>,
@@ -276,8 +273,7 @@ fn resolve_filter_expr(
     }
 }
 
-/// Resolves all column references across the pipeline using the 3-tier matching strategy,
-/// tracking active columns through `keep`, `drop`, and `rename` steps.
+/// Resolves all column references across the pipeline using the 3-tier matching strategy.
 pub fn resolve_ast_columns(
     ast: &CommandAst,
     quality: &QualityReport,
@@ -293,6 +289,33 @@ pub fn resolve_ast_columns(
     }
 
     let mut resolutions = Vec::new();
+    let mut out_ast = ast.clone();
+
+    if let SourceSpec::Join {
+        left,
+        right,
+        join_kind,
+        keys,
+    } = &ast.source
+    {
+        let mut resolved_keys = Vec::with_capacity(keys.len());
+        for key in keys {
+            resolved_keys.push(resolve_or_error(
+                key,
+                &active_headers,
+                confirmed,
+                lang,
+                &mut resolutions,
+            )?);
+        }
+        out_ast.source = SourceSpec::Join {
+            left: left.clone(),
+            right: right.clone(),
+            join_kind: *join_kind,
+            keys: resolved_keys,
+        };
+    }
+
     let mut resolved_steps = Vec::with_capacity(ast.steps.len());
 
     for step in &ast.steps {
@@ -398,6 +421,153 @@ pub fn resolve_ast_columns(
                     mappings: resolved_mappings,
                 });
             }
+            PipelineStep::Deduplicate { keys } => {
+                let mut resolved_keys = Vec::with_capacity(keys.len());
+                for key in keys {
+                    resolved_keys.push(resolve_or_error(
+                        key,
+                        &active_headers,
+                        confirmed,
+                        lang,
+                        &mut resolutions,
+                    )?);
+                }
+                resolved_steps.push(PipelineStep::Deduplicate {
+                    keys: resolved_keys,
+                });
+            }
+            PipelineStep::Clean { rules } => {
+                let mut resolved_rules = Vec::with_capacity(rules.len());
+                for rule in rules {
+                    let r = match rule {
+                        CleanRule::TrimAll => CleanRule::TrimAll,
+                        CleanRule::TrimColumn { column } => CleanRule::TrimColumn {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::Lowercase { column } => CleanRule::Lowercase {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::Uppercase { column } => CleanRule::Uppercase {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::Titlecase { column } => CleanRule::Titlecase {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::NormalizeDate { column } => CleanRule::NormalizeDate {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::NormalizeNumber { column } => CleanRule::NormalizeNumber {
+                            column: resolve_or_error(
+                                column,
+                                &active_headers,
+                                confirmed,
+                                lang,
+                                &mut resolutions,
+                            )?,
+                        },
+                        CleanRule::FillEmpty { column, value } => {
+                            ensure_no_bidi(value, "clean fill_empty value")?;
+                            CleanRule::FillEmpty {
+                                column: resolve_or_error(
+                                    column,
+                                    &active_headers,
+                                    confirmed,
+                                    lang,
+                                    &mut resolutions,
+                                )?,
+                                value: value.clone(),
+                            }
+                        }
+                    };
+                    resolved_rules.push(r);
+                }
+                resolved_steps.push(PipelineStep::Clean {
+                    rules: resolved_rules,
+                });
+            }
+            PipelineStep::Summarize { aggs, group_by } => {
+                let mut next_headers = Vec::with_capacity(group_by.len() + aggs.len());
+                let mut resolved_groups = Vec::with_capacity(group_by.len());
+                for g in group_by {
+                    let col = resolve_or_error(
+                        &g.column,
+                        &active_headers,
+                        confirmed,
+                        lang,
+                        &mut resolutions,
+                    )?;
+                    let alias = match g.period {
+                        Some(p) => format!("{}_{col}", p.as_str()),
+                        None => col.clone(),
+                    };
+                    next_headers.push(alias.clone());
+                    resolved_groups.push(GroupKey {
+                        column: col,
+                        period: g.period,
+                        alias,
+                    });
+                }
+
+                let mut resolved_aggs = Vec::with_capacity(aggs.len());
+                for a in aggs {
+                    let resolved_col = match &a.column {
+                        Some(c) => Some(resolve_or_error(
+                            c,
+                            &active_headers,
+                            confirmed,
+                            lang,
+                            &mut resolutions,
+                        )?),
+                        None => None,
+                    };
+                    let alias = match &resolved_col {
+                        Some(c) => format!("{}_{c}", a.func.as_str()),
+                        None => "count_rows".to_owned(),
+                    };
+                    next_headers.push(alias.clone());
+                    resolved_aggs.push(AggSpec {
+                        func: a.func,
+                        column: resolved_col,
+                        alias,
+                    });
+                }
+
+                active_headers = next_headers;
+                resolved_steps.push(PipelineStep::Summarize {
+                    aggs: resolved_aggs,
+                    group_by: resolved_groups,
+                });
+            }
             PipelineStep::Sort { keys } => {
                 let mut resolved_keys = Vec::with_capacity(keys.len());
                 for key in keys {
@@ -420,7 +590,55 @@ pub fn resolve_ast_columns(
         }
     }
 
-    let mut out_ast = ast.clone();
+    if let Some(split_spec) = &ast.split {
+        let resolved_split = match &split_spec.mode {
+            SplitMode::Column { column } => SplitSpec {
+                mode: SplitMode::Column {
+                    column: resolve_or_error(
+                        column,
+                        &active_headers,
+                        confirmed,
+                        lang,
+                        &mut resolutions,
+                    )?,
+                },
+            },
+            SplitMode::YearRange { column, start, end } => {
+                if let (Some(y1), Some(y2)) = (start, end) {
+                    if y1 > y2 {
+                        return Err(CoreError::Validation(match lang {
+                            CommandLang::En => {
+                                format!("Invalid split year range {y1}..{y2} on '{column}'.")
+                            }
+                            CommandLang::Id => {
+                                format!(
+                                    "Rentang tahun pisah tidak valid {y1}..{y2} pada '{column}'."
+                                )
+                            }
+                        }));
+                    }
+                }
+                SplitSpec {
+                    mode: SplitMode::YearRange {
+                        column: resolve_or_error(
+                            column,
+                            &active_headers,
+                            confirmed,
+                            lang,
+                            &mut resolutions,
+                        )?,
+                        start: *start,
+                        end: *end,
+                    },
+                }
+            }
+            SplitMode::ChunkRows { rows } => SplitSpec {
+                mode: SplitMode::ChunkRows { rows: *rows },
+            },
+        };
+        out_ast.split = Some(resolved_split);
+    }
+
     out_ast.steps = resolved_steps;
     Ok(ResolvedPipeline {
         ast: out_ast,
@@ -463,7 +681,88 @@ pub fn validate_ast_types(
                     }
                 }
             }
-            PipelineStep::Sort { .. } => {}
+            PipelineStep::Clean { rules } => {
+                for rule in rules {
+                    match rule {
+                        CleanRule::NormalizeDate { column } => {
+                            if let Some(cq) = active_types.get_mut(column) {
+                                cq.inferred_type = InferredType::Date;
+                            }
+                        }
+                        CleanRule::NormalizeNumber { column } => {
+                            if let Some(cq) = active_types.get_mut(column) {
+                                cq.inferred_type = InferredType::Float;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            PipelineStep::Summarize { aggs, group_by } => {
+                for agg in aggs {
+                    if matches!(agg.func, AggFunc::Sum | AggFunc::Avg) {
+                        if let Some(col) = &agg.column {
+                            if let Some(cq) = active_types.get(col) {
+                                if cq.inferred_type == InferredType::Boolean
+                                    || cq.inferred_type == InferredType::Date
+                                {
+                                    return Err(type_mismatch(
+                                        col,
+                                        "numeric",
+                                        inferred_type_label(cq.inferred_type),
+                                        lang,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut next_types = HashMap::new();
+                for g in group_by {
+                    let ty = if g.period.is_some() {
+                        InferredType::String
+                    } else {
+                        active_types
+                            .get(&g.column)
+                            .map_or(InferredType::String, |c| c.inferred_type)
+                    };
+                    next_types.insert(
+                        g.alias.clone(),
+                        ColumnQuality {
+                            name: g.alias.clone(),
+                            inferred_type: ty,
+                            null_count: 0,
+                            non_null_count: 0,
+                            mixed_type_count: 0,
+                            formula_like_count: 0,
+                        },
+                    );
+                }
+                for agg in aggs {
+                    let ty = match agg.func {
+                        AggFunc::Count => InferredType::Integer,
+                        AggFunc::Avg | AggFunc::Sum => InferredType::Float,
+                        AggFunc::Min | AggFunc::Max => agg
+                            .column
+                            .as_ref()
+                            .and_then(|c| active_types.get(c))
+                            .map_or(InferredType::String, |c| c.inferred_type),
+                    };
+                    next_types.insert(
+                        agg.alias.clone(),
+                        ColumnQuality {
+                            name: agg.alias.clone(),
+                            inferred_type: ty,
+                            null_count: 0,
+                            non_null_count: 0,
+                            mixed_type_count: 0,
+                            formula_like_count: 0,
+                        },
+                    );
+                }
+                active_types = next_types;
+            }
+            PipelineStep::Deduplicate { .. } | PipelineStep::Sort { .. } => {}
         }
     }
 
