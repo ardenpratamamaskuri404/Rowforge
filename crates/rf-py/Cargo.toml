@@ -18,5 +18,6 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { workspace = true }
 rf-core = { path = "../rf-core", version = "0.1.0" }
+rf-io = { path = "../rf-io", version = "0.1.0" }
 rf-security = { path = "../rf-security", version = "0.1.0" }
 serde_json = { workspace = true }
