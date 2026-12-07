@@ -1,0 +1,6 @@
+[advisories]
+ignore = [
+    # Only affects nightly/explicit avx512 backend of curve25519-dalek 4.1.3;
+    # Rowforge builds on stable Rust without avx512 backend flags.
+    "RUSTSEC-2026-0620",
+]
