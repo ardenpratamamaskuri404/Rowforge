@@ -10,11 +10,14 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use rf_core::{
-    execute_command_with_options, preview_command, CommandLang, CoreError, ExecutionOptions,
-    ENGINE_VERSION,
+    execute_command_with_options, execute_recipe, preview_command, preview_recipe, save_recipe,
+    verify_and_load_recipe, CommandLang, CoreError, ExecutionOptions, ENGINE_VERSION,
 };
 use rf_io::{read_table, write_table, ProcessNotes};
-use rf_security::{generate_age_keypair, AuditEvent, AuditLog, PathGuard, Policy, SecurityError};
+use rf_security::{
+    generate_age_keypair, generate_ed25519_keypair, generate_hmac_key, AuditEvent, AuditLog,
+    PathGuard, Policy, SecurityError,
+};
 
 /// Returns the semantic version of the Rowforge Rust engine.
 #[pyfunction]
@@ -306,6 +309,172 @@ fn security_audit_summary(policy_path: &str, audit_log_path: Option<&str>) -> Py
     serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
 }
 
+/// Generates a local recipe signing key (`ed25519` or `hmac-sha256`) as JSON.
+#[pyfunction]
+#[pyo3(signature = (algorithm="ed25519"))]
+fn generate_recipe_keypair(algorithm: &str) -> PyResult<String> {
+    let payload = match algorithm.trim().to_ascii_lowercase().as_str() {
+        "ed25519" => {
+            let kp = generate_ed25519_keypair();
+            serde_json::json!({
+                "algorithm": "ed25519",
+                "public_key": kp.public_hex,
+                "secret_key": kp.secret_hex,
+            })
+        }
+        "hmac-sha256" => {
+            let secret = generate_hmac_key();
+            serde_json::json!({
+                "algorithm": "hmac-sha256",
+                "public_key": serde_json::Value::Null,
+                "secret_key": secret,
+            })
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unsupported recipe signing algorithm '{other}'; expected 'ed25519' or 'hmac-sha256'"
+            )));
+        }
+    };
+    serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// Saves a signed canonical `.rfr` recipe inside `policy.workspace.recipe_dir`.
+#[pyfunction]
+#[pyo3(signature = (policy_path, command, recipe_name, recipe_path, lang="en", signing_key=None))]
+fn save_recipe_file(
+    policy_path: &str,
+    command: &str,
+    recipe_name: &str,
+    recipe_path: &str,
+    lang: &str,
+    signing_key: Option<&str>,
+) -> PyResult<String> {
+    let parsed_lang = CommandLang::parse_code(lang).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "unsupported command language '{lang}'; expected 'en' or 'id'"
+        ))
+    })?;
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+    let summary = save_recipe(
+        command,
+        parsed_lang,
+        recipe_name,
+        Path::new(recipe_path),
+        signing_key,
+        &policy,
+        &guard,
+    )
+    .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    serde_json::to_string(&summary).map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// Verifies a `.rfr` recipe's canonical AST seal and cryptographic signature.
+#[pyfunction]
+#[pyo3(signature = (policy_path, recipe_path, verify_key=None))]
+fn verify_recipe_file(
+    policy_path: &str,
+    recipe_path: &str,
+    verify_key: Option<&str>,
+) -> PyResult<String> {
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+    let (_, summary) = verify_and_load_recipe(Path::new(recipe_path), verify_key, &policy, &guard)
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    serde_json::to_string(&summary).map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// Verifies and previews a `.rfr` recipe without writing outputs.
+#[pyfunction]
+#[pyo3(signature = (policy_path, recipe_path, verify_key=None, confirmed_json=None))]
+fn preview_recipe_file(
+    policy_path: &str,
+    recipe_path: &str,
+    verify_key: Option<&str>,
+    confirmed_json: Option<&str>,
+) -> PyResult<String> {
+    let (_, confirmed) = parse_lang_and_confirmations("en", confirmed_json)?;
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+    match preview_recipe(
+        Path::new(recipe_path),
+        verify_key,
+        &policy,
+        &guard,
+        &confirmed,
+    ) {
+        Ok(preview) => {
+            let payload = serde_json::json!({
+                "status": "ok",
+                "preview": preview,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(CoreError::ColumnNeedsConfirmation {
+            typed,
+            candidates,
+            message,
+        }) => {
+            let payload = serde_json::json!({
+                "status": "needs_confirmation",
+                "typed": typed,
+                "candidates": candidates,
+                "message": message,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(err) => Err(PyValueError::new_err(err.to_string())),
+    }
+}
+
+/// Verifies signature and atomically executes a `.rfr` recipe deterministically under `policy.toml`.
+#[pyfunction]
+#[pyo3(signature = (policy_path, recipe_path, verify_key=None, confirmed_json=None, audit_log_path=None, confirm_large_export=false))]
+fn execute_recipe_file(
+    policy_path: &str,
+    recipe_path: &str,
+    verify_key: Option<&str>,
+    confirmed_json: Option<&str>,
+    audit_log_path: Option<&str>,
+    confirm_large_export: bool,
+) -> PyResult<String> {
+    let (_, confirmed) = parse_lang_and_confirmations("en", confirmed_json)?;
+    let (policy, guard) = load_policy_and_guard(policy_path)?;
+    let audit_path = audit_log_path.map(Path::new);
+
+    match execute_recipe(
+        Path::new(recipe_path),
+        verify_key,
+        &policy,
+        &guard,
+        &confirmed,
+        audit_path,
+        ExecutionOptions {
+            confirm_large_export,
+        },
+    ) {
+        Ok(exec_res) => {
+            let payload = serde_json::json!({
+                "status": "ok",
+                "result": exec_res,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(CoreError::ColumnNeedsConfirmation {
+            typed,
+            candidates,
+            message,
+        }) => {
+            let payload = serde_json::json!({
+                "status": "needs_confirmation",
+                "typed": typed,
+                "candidates": candidates,
+                "message": message,
+            });
+            serde_json::to_string(&payload).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
+        Err(err) => Err(PyValueError::new_err(err.to_string())),
+    }
+}
+
 /// Native Rust extension module imported by Python as `rowforge_core`.
 #[pymodule]
 fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -318,5 +487,10 @@ fn rowforge_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(execute_command_file, m)?)?;
     m.add_function(wrap_pyfunction!(generate_age_identity, m)?)?;
     m.add_function(wrap_pyfunction!(security_audit_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_recipe_keypair, m)?)?;
+    m.add_function(wrap_pyfunction!(save_recipe_file, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_recipe_file, m)?)?;
+    m.add_function(wrap_pyfunction!(preview_recipe_file, m)?)?;
+    m.add_function(wrap_pyfunction!(execute_recipe_file, m)?)?;
     Ok(())
 }
