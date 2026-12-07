@@ -2,9 +2,9 @@
   <img src="assets/rowforge-banner.jpg" alt="Rowforge — Local-first data processing from plain commands" width="100%" />
 </p>
 
-# <img src="assets/rowforge-logo.jpg" alt="Rowforge Logo" width="34" align="absmiddle" /> Rowforge `v1.0.0`
+# <img src="assets/rowforge-logo.jpg" alt="Rowforge Logo" width="34" align="absmiddle" /> Rowforge `v1.0.1`
 
-> **Release `v1.0.0`** · **Zero-Network Rust Core (`#![forbid(unsafe_code)]`)** · **PySide6 Desktop GUI + Typer CLI** · **[1-Page Quickstart](docs/quickstart.md)** · **[Wiki](https://github.com/ardenpratamamaskuri404/Rowforge/wiki)** · **[Changelog](CHANGELOG.md)**
+> **Release `v1.0.1`** · **Zero-Network Rust Core (`#![forbid(unsafe_code)]`)** · **PySide6 Desktop GUI + Typer CLI** · **[1-Page Quickstart](docs/quickstart.md)** · **[Wiki](https://github.com/ardenpratamamaskuri404/Rowforge/wiki)** · **[Changelog](CHANGELOG.md)**
 
 **Describe the job. Get clean data. Entirely offline.**
 
@@ -50,7 +50,7 @@ Rowforge is a deterministic, **non-AI** data processing workbench built with a *
 
 Prebuilt bundles include Python, PySide6 Desktop GUI, and the compiled Rust `rowforge_core` engine with **no Rust or Python setup required**.
 
-1. Download the package for your operating system from **[GitHub Releases (`v1.0.0`)](https://github.com/ardenpratamamaskuri404/Rowforge/releases/tag/v1.0.0)**:
+1. Download the package for your operating system from **[GitHub Releases (`v1.0.1`)](https://github.com/ardenpratamamaskuri404/Rowforge/releases/tag/v1.0.1)**:
    - **Windows (`x86_64`)**: `rowforge-desktop-windows-x86_64.zip`
    - **macOS (`arm64`)**: `rowforge-desktop-macos-arm64.tar.gz`
    - **Linux (`x86_64`)**: `rowforge-desktop-linux-x86_64.tar.gz`
@@ -81,28 +81,29 @@ Prebuilt bundles include Python, PySide6 Desktop GUI, and the compiled Rust `row
 
 Use this if you have **Python 3.11+** and want `rowforge` + `rowforge gui` directly inside an environment.
 
-1. Download the wheel (`.whl`) matching your OS and Python version from Releases (`v1.0.0`) and install:
+1. Download the wheel (`.whl`) matching your OS and Python version from Releases (`v1.0.1`) and install:
    ```bash
    # CLI only
-   pip install rowforge-1.0.0-*.whl
+   pip install rowforge-1.0.1-*.whl
 
    # CLI + PySide6 Desktop GUI
-   pip install rowforge-1.0.0-*.whl "PySide6-Essentials>=6.8,<7.0"
+   pip install rowforge-1.0.1-*.whl "PySide6-Essentials>=6.8,<7.0"
    ```
 2. Verify installation:
    ```bash
    rowforge version
-   # -> rowforge 1.0.0 (rust core 1.0.0)
+   # -> rowforge 1.0.1 (rust core 1.0.1)
    ```
 
 ---
 
 ### Method 3: Offline Docker / OCI Package (GitHub Packages)
 
-Run the containerized Rowforge CLI cleanly with zero network access (`--network=none`):
+Run the containerized Rowforge CLI cleanly with zero network access (`--network=none`) and verify its SLSA provenance:
 ```bash
-docker pull ghcr.io/ardenpratamamaskuri404/rowforge:1.0.0
-docker run --rm --network=none -v "$PWD:/workspace" ghcr.io/ardenpratamamaskuri404/rowforge:1.0.0 \
+gh attestation verify oci://ghcr.io/ardenpratamamaskuri404/rowforge:1.0.1 --owner ardenpratamamaskuri404
+docker pull ghcr.io/ardenpratamamaskuri404/rowforge:1.0.1
+docker run --rm --network=none -v "$PWD:/workspace" ghcr.io/ardenpratamamaskuri404/rowforge:1.0.1 \
   run 'from "staff.csv" where city = "Jakarta" save to "jkt.xlsx"' --policy /workspace/policy.toml
 ```
 
@@ -356,7 +357,7 @@ Every Pull Request and release is checked automatically in public GitHub Actions
 - **Rust Memory & Supply-Chain Safety**: `#![forbid(unsafe_code)]`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, and `cargo audit`.
 - **Zero-Network / Zero-Dynamic-Code Hygiene**: Fails CI if networking crates, `std::process::Command`, `unsafe {}`, `eval(`, `exec(`, `pickle`, `subprocess`, `ctypes`, `requests`, or Unicode BiDi (Trojan Source) characters appear.
 - **Python Strictness & Packaging**: `ruff check`, `mypy --strict`, `pytest -v` (including `pytest-qt`), `pip-audit --local`, and GitHub Dependency Review.
-- **Release Integrity**: Cross-platform builds attach **CycloneDX v1.5** (`*.cdx.json`) and **SPDX v2.3** (`*.spdx.json`) SBOMs, `SHA256SUMS.txt`, ClamAV scans, and GitHub **SLSA Build Provenance** attestations.
+- **Release Integrity**: Cross-platform builds attach **CycloneDX v1.5** (`*.cdx.json`) and **SPDX v2.3** (`*.spdx.json`) SBOMs, `SHA256SUMS.txt`, fail-closed ClamAV antivirus scans, **Trivy** vulnerability & secret scans, and GitHub **SLSA Build Provenance** attestations for both release binaries and the GHCR OCI container image.
 
 ### 3. Verify Everything Locally Yourself
 
@@ -372,9 +373,10 @@ pip-audit --local
 rowforge security check --policy policy.toml --audit-log audit.log
 rowforge audit verify audit.log
 
-# Verify downloaded v1.0.0 release package authenticity
+# Verify downloaded v1.0.1 release package & GHCR container authenticity
 sha256sum -c SHA256SUMS.txt
 gh attestation verify rowforge-desktop-*.tar.gz --repo ardenpratamamaskuri404/Rowforge
+gh attestation verify oci://ghcr.io/ardenpratamamaskuri404/rowforge:1.0.1 --owner ardenpratamamaskuri404
 ```
 
 ---
