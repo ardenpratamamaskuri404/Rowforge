@@ -35,8 +35,8 @@ def _make_audit_line(prev_hash: str, seq: int, row_out: int) -> tuple[str, str]:
 def test_cli_version() -> None:
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0
-    assert "rowforge 1.0.0" in result.stdout
-    assert "rust core 1.0.0" in result.stdout
+    assert "rowforge 1.0.1" in result.stdout
+    assert "rust core 1.0.1" in result.stdout
 
 
 def test_cli_validate_example_policy(tmp_path: Path) -> None:
