@@ -22,6 +22,8 @@ app = typer.Typer(
 )
 audit_app = typer.Typer(help="Inspect and verify Rowforge tamper-evident audit logs.")
 app.add_typer(audit_app, name="audit")
+recipe_app = typer.Typer(help="Create, verify, and execute signed Rowforge recipes (.rfr).")
+app.add_typer(recipe_app, name="recipe")
 
 console = Console()
 
@@ -190,7 +192,7 @@ def plan_command(
             candidates = payload.get("candidates", [])
             if candidates:
                 typed = payload["typed"]
-                console.print(f"Re-run with `--confirm-column \"{typed}={candidates[0]}\"`.")
+                console.print(f'Re-run with `--confirm-column "{typed}={candidates[0]}"`.')
         raise typer.Exit(code=2)
 
     preview = payload["preview"]
@@ -299,7 +301,7 @@ def run_command(
             candidates = payload.get("candidates", [])
             if candidates:
                 typed = payload["typed"]
-                console.print(f"Re-run with `--confirm-column \"{typed}={candidates[0]}\"`.")
+                console.print(f'Re-run with `--confirm-column "{typed}={candidates[0]}"`.')
         raise typer.Exit(code=2)
 
     result = payload["result"]
@@ -370,6 +372,302 @@ def security_check(
         f"| Watermark: {summary['watermark']} "
         f"| Encryption: {summary['encryption_enabled']} ({summary['encryption_method']})"
     )
+
+
+@app.command("dry-run")
+def dry_run_command(
+    command: Annotated[
+        str,
+        typer.Argument(..., help="Natural-language data command (EN or ID)."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Command dictionary language ('en' or 'id')."),
+    ] = "en",
+    confirm_column: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--confirm-column",
+            "-c",
+            help="Explicit column mapping for fuzzy matches (typed=actual).",
+        ),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Parse, validate, explain, and show a 20-row masked preview without writing output."""
+    plan_command(
+        command=command,
+        policy_path=policy_path,
+        lang=lang,
+        confirm_column=confirm_column,
+        json_output=json_output,
+    )
+
+
+@app.command("validate")
+def validate_command(
+    command: Annotated[
+        str,
+        typer.Argument(..., help="Natural-language command to validate against policy & schema."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Command dictionary language ('en' or 'id')."),
+    ] = "en",
+    confirm_column: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--confirm-column",
+            "-c",
+            help="Explicit column mapping for fuzzy matches (typed=actual).",
+        ),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Validate command syntax, column resolution, types, and workspace confinement."""
+    confirmed_json = _parse_confirm_pairs(confirm_column)
+    try:
+        raw_json = rowforge_core.preview_command_file(
+            str(policy_path), command, lang, confirmed_json
+        )
+    except ValueError as exc:
+        console.print(f"[red]Validation failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    payload = json.loads(raw_json)
+    if payload.get("status") == "needs_confirmation":
+        if json_output:
+            typer.echo(raw_json)
+        else:
+            console.print(f"[yellow]{payload['message']}[/yellow]")
+        raise typer.Exit(code=2)
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+
+    preview = payload["preview"]
+    console.print(f"[green]Valid command.[/green] {preview['explanation']}")
+
+
+@recipe_app.command("keygen")
+def recipe_keygen(
+    algorithm: Annotated[
+        str,
+        typer.Option("--algo", "-a", help="Signing algorithm ('ed25519' or 'hmac-sha256')."),
+    ] = "ed25519",
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print JSON key material."),
+    ] = True,
+) -> None:
+    """Generate a local Ed25519 keypair or HMAC-SHA256 secret key for signing .rfr recipes."""
+    try:
+        raw_json = rowforge_core.generate_recipe_keypair(algorithm)
+    except ValueError as exc:
+        console.print(f"[red]Keygen failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+    data = json.loads(raw_json)
+    console.print(f"[green]Algorithm:[/green] {data['algorithm']}")
+    console.print(f"Secret key: {data['secret_key']}")
+    if data.get("public_key"):
+        console.print(f"Public key: {data['public_key']}")
+
+
+@recipe_app.command("save")
+def recipe_save(
+    command: Annotated[
+        str,
+        typer.Argument(..., help="Natural-language command to freeze and sign."),
+    ],
+    recipe_path: Annotated[
+        Path,
+        typer.Argument(..., help="Output .rfr file inside workspace.recipe_dir."),
+    ],
+    name: Annotated[
+        str,
+        typer.Option("--name", "-n", help="Human-readable recipe name."),
+    ] = "Rowforge Recipe",
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Command dictionary language ('en' or 'id')."),
+    ] = "en",
+    key: Annotated[
+        str | None,
+        typer.Option("--key", "-k", help="Signing secret key hex or key file path."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Compile and cryptographically sign a canonical .rfr recipe."""
+    try:
+        raw_json = rowforge_core.save_recipe_file(
+            str(policy_path),
+            command,
+            name,
+            str(recipe_path),
+            lang,
+            key,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Recipe save failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+    summary = json.loads(raw_json)
+    console.print(
+        f"[green]Recipe saved:[/green] {summary['recipe_path']} "
+        f"(algo={summary['algorithm']}, signed={summary['signed']})"
+    )
+
+
+@recipe_app.command("verify")
+def recipe_verify(
+    recipe_path: Annotated[
+        Path,
+        typer.Argument(..., help="Path to .rfr recipe inside workspace.recipe_dir."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    key: Annotated[
+        str | None,
+        typer.Option("--key", "-k", help="Verification key hex or public key file path."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Verify the AST digest and cryptographic signature of a .rfr recipe."""
+    try:
+        raw_json = rowforge_core.verify_recipe_file(str(policy_path), str(recipe_path), key)
+    except ValueError as exc:
+        console.print(f"[red]Recipe verification failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+    summary = json.loads(raw_json)
+    console.print(
+        f"[green]Recipe valid.[/green] {summary['name']} "
+        f"(algo={summary['algorithm']}, sha256={summary['ast_sha256'][:12]}...)"
+    )
+
+
+@recipe_app.command("run")
+def recipe_run(
+    recipe_path: Annotated[
+        Path,
+        typer.Argument(..., help="Path to .rfr recipe inside workspace.recipe_dir."),
+    ],
+    policy_path: Annotated[
+        Path,
+        typer.Option("--policy", "-p", help="Path to policy.toml."),
+    ] = Path("policy.toml"),
+    key: Annotated[
+        str | None,
+        typer.Option("--key", "-k", help="Verification key hex or public key file path."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Verify recipe and preview without writing output."),
+    ] = False,
+    confirm_column: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--confirm-column",
+            "-c",
+            help="Explicit column mapping for fuzzy matches (typed=actual).",
+        ),
+    ] = None,
+    audit_log: Annotated[
+        Path | None,
+        typer.Option("--audit-log", help="Optional path to append audit log entry."),
+    ] = None,
+    confirm_large_export: Annotated[
+        bool,
+        typer.Option(
+            "--confirm-large-export",
+            help="Explicitly confirm exports exceeding require_confirmation_over_rows.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print full machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Verify signature and deterministically execute a signed .rfr recipe."""
+    confirmed_json = _parse_confirm_pairs(confirm_column)
+    try:
+        if dry_run:
+            raw_json = rowforge_core.preview_recipe_file(
+                str(policy_path), str(recipe_path), key, confirmed_json
+            )
+        else:
+            raw_json = rowforge_core.execute_recipe_file(
+                str(policy_path),
+                str(recipe_path),
+                key,
+                confirmed_json,
+                str(audit_log) if audit_log is not None else None,
+                confirm_large_export,
+            )
+    except ValueError as exc:
+        console.print(f"[red]Recipe run failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    payload = json.loads(raw_json)
+    if payload.get("status") == "needs_confirmation":
+        if json_output:
+            typer.echo(raw_json)
+        else:
+            console.print(f"[yellow]{payload['message']}[/yellow]")
+        raise typer.Exit(code=2)
+
+    if json_output:
+        typer.echo(raw_json)
+        return
+
+    if dry_run:
+        preview = payload["preview"]
+        console.print(f"[cyan]{preview['explanation']}[/cyan]")
+        _render_preview(preview["headers"], preview["preview_rows"], "Recipe Masked Preview")
+    else:
+        result = payload["result"]
+        console.print(f"[cyan]{result['explanation']}[/cyan]")
+        console.print(
+            f"[green]Recipe done![/green] {result['input_rows']} -> {result['output_rows']} rows "
+            f"-> {result['output_path']} ({result['duration_ms']} ms)"
+        )
 
 
 @audit_app.command("verify")

@@ -365,6 +365,19 @@ pub fn build_plan(
     confirmed_columns: &HashMap<String, String>,
     for_execution: bool,
 ) -> Result<(ValidatedPlan, PlannedInputs), CoreError> {
+    let ast = parse_command(raw_command, lang)?;
+    build_plan_from_ast(&ast, policy, guard, confirmed_columns, for_execution)
+}
+
+/// Security-checks, loads input dataset(s), and binds/validates a pre-parsed canonical `CommandAst`.
+pub fn build_plan_from_ast(
+    ast: &CommandAst,
+    policy: &Policy,
+    guard: &PathGuard,
+    confirmed_columns: &HashMap<String, String>,
+    for_execution: bool,
+) -> Result<(ValidatedPlan, PlannedInputs), CoreError> {
+    let lang = ast.lang;
     let perms = policy.active_permissions();
     if !perms.can_preview {
         return Err(CoreError::Security(SecurityError::PolicyInvalid(format!(
@@ -373,7 +386,6 @@ pub fn build_plan(
         ))));
     }
 
-    let ast = parse_command(raw_command, lang)?;
     if for_execution && ast.output.is_none() {
         return Err(CoreError::Validation(match lang {
             CommandLang::En => {
@@ -501,7 +513,7 @@ pub fn build_plan(
         }
     };
 
-    let mut resolved_pipeline = resolve_ast_columns(&ast, &combined_quality, confirmed_columns)?;
+    let mut resolved_pipeline = resolve_ast_columns(ast, &combined_quality, confirmed_columns)?;
     validate_ast_types(&resolved_pipeline.ast, &combined_quality)?;
 
     let mut all_resolutions = right_key_resolutions;

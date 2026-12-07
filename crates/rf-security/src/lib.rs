@@ -17,8 +17,9 @@ pub use audit::{
 };
 pub use crypto::{
     decrypt_bytes_age, encrypt_bytes_age, encrypt_file_age, generate_age_keypair,
-    generate_ed25519_keypair, load_age_recipient_from_file, restrict_file_permissions,
-    sign_bytes_ed25519, verify_bytes_ed25519, verify_policy_signature_file, AgeKeypair,
+    generate_ed25519_keypair, generate_hmac_key, load_age_recipient_from_file,
+    restrict_file_permissions, sha256_hex, sign_bytes_ed25519, sign_bytes_hmac_sha256,
+    verify_bytes_ed25519, verify_bytes_hmac_sha256, verify_policy_signature_file, AgeKeypair,
     Ed25519Keypair,
 };
 pub use errors::SecurityError;

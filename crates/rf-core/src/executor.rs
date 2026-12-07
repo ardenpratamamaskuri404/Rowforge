@@ -23,12 +23,12 @@ use rf_security::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{CompareOp, FilterExpr, Literal, PipelineStep, SourceSpec};
+use crate::ast::{CommandAst, CompareOp, FilterExpr, Literal, PipelineStep, SourceSpec};
 use crate::errors::{CommandLang, CoreError};
 use crate::ops::{
     apply_clean, apply_deduplicate, apply_join, apply_split, apply_summarize, IssueRecorder,
 };
-use crate::planner::{build_plan, PlannedInputs, ValidatedPlan};
+use crate::planner::{build_plan_from_ast, PlannedInputs, ValidatedPlan};
 use crate::schema::ColumnMatch;
 
 const PREVIEW_ROW_LIMIT: usize = 20;
@@ -85,7 +85,18 @@ pub fn preview_command(
     guard: &PathGuard,
     confirmed_columns: &HashMap<String, String>,
 ) -> Result<PreviewResult, CoreError> {
-    let (plan, inputs) = build_plan(raw_command, lang, policy, guard, confirmed_columns, false)?;
+    let ast = crate::parser::parse_command(raw_command, lang)?;
+    preview_ast(&ast, policy, guard, confirmed_columns)
+}
+
+/// Binds, validates, executes in-memory, and returns up to 20 masked preview rows for a `CommandAst`.
+pub fn preview_ast(
+    ast: &CommandAst,
+    policy: &Policy,
+    guard: &PathGuard,
+    confirmed_columns: &HashMap<String, String>,
+) -> Result<PreviewResult, CoreError> {
+    let (plan, inputs) = build_plan_from_ast(ast, policy, guard, confirmed_columns, false)?;
     let input_rows = inputs.primary.total_rows();
     let mut issues = IssueRecorder::default();
     let transformed = apply_pipeline(&inputs, &plan, &mut issues)?;
@@ -143,8 +154,7 @@ pub fn execute_command(
     )
 }
 
-/// Executes a validated command end-to-end with RBAC export masking, threshold gating,
-/// optional `age` encryption, hidden `.xlsx` watermarks, and tamper-evident audit logging.
+/// Parses and executes a command string end-to-end under `Policy` and `ExecutionOptions`.
 pub fn execute_command_with_options(
     raw_command: &str,
     lang: CommandLang,
@@ -154,8 +164,33 @@ pub fn execute_command_with_options(
     audit_log_path: Option<&Path>,
     options: ExecutionOptions,
 ) -> Result<ExecutionResult, CoreError> {
+    let ast = crate::parser::parse_command(raw_command, lang)?;
+    execute_ast_with_options(
+        &ast,
+        raw_command,
+        policy,
+        guard,
+        confirmed_columns,
+        audit_log_path,
+        options,
+    )
+}
+
+/// Executes a pre-parsed/signed canonical `CommandAst` end-to-end with RBAC export masking,
+/// threshold gating, optional `age` encryption, hidden `.xlsx` watermarks, and audit logging.
+pub fn execute_ast_with_options(
+    ast: &CommandAst,
+    display_command: &str,
+    policy: &Policy,
+    guard: &PathGuard,
+    confirmed_columns: &HashMap<String, String>,
+    audit_log_path: Option<&Path>,
+    options: ExecutionOptions,
+) -> Result<ExecutionResult, CoreError> {
     let started = Instant::now();
-    let (plan, inputs) = build_plan(raw_command, lang, policy, guard, confirmed_columns, true)?;
+    let lang = ast.lang;
+    let raw_command = display_command;
+    let (plan, inputs) = build_plan_from_ast(ast, policy, guard, confirmed_columns, true)?;
     let input_rows = inputs.primary.total_rows();
     let mut issues = IssueRecorder::default();
     let transformed = apply_pipeline(&inputs, &plan, &mut issues)?;

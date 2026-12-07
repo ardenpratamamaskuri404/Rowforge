@@ -4,12 +4,14 @@ use std::str::FromStr;
 
 use age::secrecy::ExposeSecret;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::errors::SecurityError;
 
 const SIG_PREFIX: &str = "rowforge-ed25519-v1:";
+const HMAC_PREFIX: &str = "rowforge-hmac-sha256-v1:";
 
 /// Generated Ed25519 signing keypair encoded as hex strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +240,106 @@ pub fn encrypt_file_age(
     Ok(())
 }
 
+/// Computes lowercase hex SHA-256 of arbitrary bytes.
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
+}
+
+/// Generates a random 32-byte hex HMAC-SHA256 secret key.
+#[must_use]
+pub fn generate_hmac_key() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn compute_hmac_sha256(key: &[u8], payload: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut padded_key = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let mut h = Sha256::new();
+        h.update(key);
+        let hashed = h.finalize();
+        padded_key[..32].copy_from_slice(&hashed);
+    } else {
+        padded_key[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= padded_key[i];
+        opad[i] ^= padded_key[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(payload);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let digest = outer.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Signs arbitrary bytes using a local hex-encoded HMAC-SHA256 secret key (minimum 16 bytes).
+pub fn sign_bytes_hmac_sha256(secret_hex: &str, payload: &[u8]) -> Result<String, SecurityError> {
+    let key = hex::decode(secret_hex.trim())
+        .map_err(|e| SecurityError::SignatureInvalid(format!("invalid HMAC key hex: {e}")))?;
+    if key.len() < 16 {
+        return Err(SecurityError::SignatureInvalid(
+            "HMAC secret key must be at least 16 bytes (32 hex chars)".to_owned(),
+        ));
+    }
+    let tag = compute_hmac_sha256(&key, payload);
+    Ok(format!("{HMAC_PREFIX}{}", hex::encode(tag)))
+}
+
+/// Verifies a `rowforge-hmac-sha256-v1:<hex>` MAC in constant time.
+pub fn verify_bytes_hmac_sha256(
+    secret_hex: &str,
+    payload: &[u8],
+    sig_str: &str,
+) -> Result<(), SecurityError> {
+    let key = hex::decode(secret_hex.trim())
+        .map_err(|e| SecurityError::SignatureInvalid(format!("invalid HMAC key hex: {e}")))?;
+    if key.len() < 16 {
+        return Err(SecurityError::SignatureInvalid(
+            "HMAC secret key must be at least 16 bytes (32 hex chars)".to_owned(),
+        ));
+    }
+    let hex_tag = sig_str.trim().strip_prefix(HMAC_PREFIX).ok_or_else(|| {
+        SecurityError::SignatureInvalid(
+            "signature must start with 'rowforge-hmac-sha256-v1:'".to_owned(),
+        )
+    })?;
+    let provided = hex::decode(hex_tag.trim())
+        .map_err(|e| SecurityError::SignatureInvalid(format!("invalid HMAC hex: {e}")))?;
+    if provided.len() != 32 {
+        return Err(SecurityError::SignatureInvalid(
+            "HMAC-SHA256 tag must be 32 bytes".to_owned(),
+        ));
+    }
+    let expected = compute_hmac_sha256(&key, payload);
+    let mut diff = 0u8;
+    for (a, b) in expected.iter().zip(provided.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(SecurityError::SignatureInvalid(
+            "HMAC-SHA256 verification failed".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -289,5 +391,18 @@ mod tests {
         let ct = std::fs::read(&age_file).unwrap();
         let pt = decrypt_bytes_age(&ct, &kp.secret_identity).unwrap();
         assert_eq!(pt, b"hello,rowforge\n");
+    }
+
+    #[test]
+    fn hmac_sha256_sign_and_verify_detects_tampering() {
+        let key = generate_hmac_key();
+        let payload = b"{\"format_version\":1,\"name\":\"clean\"}";
+        let sig = sign_bytes_hmac_sha256(&key, payload).unwrap();
+        verify_bytes_hmac_sha256(&key, payload, &sig).unwrap();
+
+        let err =
+            verify_bytes_hmac_sha256(&key, b"{\"format_version\":1,\"name\":\"tampered\"}", &sig)
+                .unwrap_err();
+        assert!(matches!(err, SecurityError::SignatureInvalid(_)));
     }
 }

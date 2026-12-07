@@ -138,6 +138,86 @@ impl PathGuard {
         }
     }
 
+    /// Resolves and verifies a `.rfr` recipe file resides inside `recipe_dir`.
+    pub fn validate_recipe_path(
+        &self,
+        recipe_dir: &Path,
+        candidate: &Path,
+        for_write: bool,
+    ) -> Result<PathBuf, SecurityError> {
+        Self::reject_dangerous_raw_path(recipe_dir, self.block_unc_paths)?;
+        Self::reject_dangerous_raw_path(candidate, self.block_unc_paths)?;
+
+        if !recipe_dir.exists() && for_write {
+            std::fs::create_dir_all(recipe_dir)?;
+        }
+        let recipe_root = std::fs::canonicalize(recipe_dir)?;
+        Self::reject_dangerous_raw_path(&recipe_root, self.block_unc_paths)?;
+
+        let ext_ok = candidate
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("rfr"));
+        if !ext_ok {
+            return Err(SecurityError::PathViolation(format!(
+                "recipe file '{}' must end with '.rfr'",
+                candidate.display()
+            )));
+        }
+
+        let effective = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else if !candidate.exists()
+            && !candidate
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+            && candidate.parent().is_none_or(|p| p.as_os_str().is_empty())
+        {
+            recipe_root.join(candidate)
+        } else {
+            candidate.to_path_buf()
+        };
+
+        if for_write {
+            let file_name = effective.file_name().ok_or_else(|| {
+                SecurityError::PathViolation("recipe path must end with a file name".to_owned())
+            })?;
+            Self::reject_reserved_device_name(file_name.to_string_lossy().as_ref())?;
+            let parent = effective.parent().unwrap_or(&recipe_root);
+            if !self.allow_symlinks {
+                Self::reject_symlinks_along_path(parent)?;
+            }
+            let parent_canon = std::fs::canonicalize(parent)?;
+            if !parent_canon.starts_with(&recipe_root) {
+                return Err(SecurityError::PathViolation(format!(
+                    "recipe path '{}' escapes configured recipe_dir",
+                    candidate.display()
+                )));
+            }
+            if effective.exists() && !self.allow_symlinks {
+                let meta = std::fs::symlink_metadata(&effective)?;
+                if meta.file_type().is_symlink() {
+                    return Err(SecurityError::PathViolation(
+                        "refusing to overwrite symlink in recipe_dir".to_owned(),
+                    ));
+                }
+            }
+            Ok(parent_canon.join(file_name))
+        } else {
+            if !self.allow_symlinks {
+                Self::reject_symlinks_along_path(&effective)?;
+            }
+            let canonical = std::fs::canonicalize(&effective)?;
+            if !canonical.starts_with(&recipe_root) {
+                return Err(SecurityError::PathViolation(format!(
+                    "recipe path '{}' is outside configured recipe_dir",
+                    candidate.display()
+                )));
+            }
+            Ok(canonical)
+        }
+    }
+
     /// Lexical normalization for policy comparison before directories exist on disk.
     pub fn normalize_lexical(path: &Path) -> Result<PathBuf, SecurityError> {
         Self::reject_dangerous_raw_path(path, true)?;

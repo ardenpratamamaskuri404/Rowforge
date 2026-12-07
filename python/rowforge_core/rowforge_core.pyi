@@ -31,3 +31,31 @@ def security_audit_summary(
     policy_path: str,
     audit_log_path: str | None = None,
 ) -> str: ...
+def generate_recipe_keypair(algorithm: str = "ed25519") -> str: ...
+def save_recipe_file(
+    policy_path: str,
+    command: str,
+    recipe_name: str,
+    recipe_path: str,
+    lang: str = "en",
+    signing_key: str | None = None,
+) -> str: ...
+def verify_recipe_file(
+    policy_path: str,
+    recipe_path: str,
+    verify_key: str | None = None,
+) -> str: ...
+def preview_recipe_file(
+    policy_path: str,
+    recipe_path: str,
+    verify_key: str | None = None,
+    confirmed_json: str | None = None,
+) -> str: ...
+def execute_recipe_file(
+    policy_path: str,
+    recipe_path: str,
+    verify_key: str | None = None,
+    confirmed_json: str | None = None,
+    audit_log_path: str | None = None,
+    confirm_large_export: bool = False,
+) -> str: ...

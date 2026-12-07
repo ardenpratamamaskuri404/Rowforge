@@ -23,12 +23,12 @@ rf-security = { path = "../rf-security", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 strsim = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
-tempfile = { workspace = true }
 
 [[bench]]
 name = "engine_bench"
