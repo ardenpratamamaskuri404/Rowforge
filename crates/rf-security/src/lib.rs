@@ -12,8 +12,8 @@ pub mod path_guard;
 pub mod policy;
 
 pub use audit::{
-    redact_command_literals, AuditEntryPayload, AuditEvent, AuditLog, AuditRecord,
-    AuditVerification,
+    redact_command_literals, AuditEntryPayload, AuditEvent, AuditLog, AuditLogSnapshot,
+    AuditRecord, AuditVerification,
 };
 pub use crypto::{
     decrypt_bytes_age, encrypt_bytes_age, encrypt_file_age, generate_age_keypair,
@@ -24,4 +24,4 @@ pub use crypto::{
 };
 pub use errors::SecurityError;
 pub use path_guard::PathGuard;
-pub use policy::{Policy, Role, RolePermissions};
+pub use policy::{Policy, PolicyUpdates, Role, RolePermissions};
